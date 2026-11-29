@@ -25,9 +25,9 @@ import {
   StoredOrder,
 } from './utils/adminStore';
 
-const HERO_THALI_IMG = '/src/assets/images/annapurna_hero_thali_1795937470542.jpg';
-const CHAAP_PLATTER_IMG = '/src/assets/images/soya_chaap_platter_1795937471751.jpg';
-const CHINESE_FEAST_IMG = '/src/assets/images/indo_chinese_feast_1795937471945.jpg';
+import HERO_THALI_IMG from './assets/images/annapurna_hero_thali_1795937470542.jpg';
+import CHAAP_PLATTER_IMG from './assets/images/soya_chaap_platter_1795937471751.jpg';
+import CHINESE_FEAST_IMG from './assets/images/indo_chinese_feast_1795937471945.jpg';
 
 function isDesktopOrLaptopDevice(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
@@ -136,7 +136,15 @@ export default function App() {
 
   const handleExitAdmin = () => {
     if (typeof window !== 'undefined') {
-      window.history.pushState({}, '', '/');
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('noentryarea');
+      if (nextUrl.hash.toLowerCase().includes('noentryarea')) {
+        nextUrl.hash = '';
+      }
+      if (/\/noentryarea\/?$/i.test(nextUrl.pathname)) {
+        nextUrl.pathname = nextUrl.pathname.replace(/\/noentryarea\/?$/i, '/') || '/';
+      }
+      window.history.pushState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
     }
     setIsAdminRoute(false);
     refreshStoreData();
@@ -234,11 +242,11 @@ export default function App() {
       .filter((cat) => cat.items.length > 0);
   }, [menuCategories, selectedCategory, searchQuery]);
 
-  const thaliItem = menuCategories[0].items[0];
-  const malaiChaapItem = menuCategories[3].items[0];
-  const afghaniChaapItem = menuCategories[3].items[4];
-  const hakaNoodlesItem = menuCategories[5].items[4];
-  const paneerChilliItem = menuCategories[6].items[5];
+  const thaliItem = menuCategories[0]?.items[0];
+  const malaiChaapItem = menuCategories[3]?.items[0];
+  const afghaniChaapItem = menuCategories[3]?.items[4];
+  const hakaNoodlesItem = menuCategories[5]?.items[4];
+  const paneerChilliItem = menuCategories[6]?.items[5];
 
   if (isAdminRoute) {
     return (
