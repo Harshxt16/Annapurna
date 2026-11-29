@@ -150,7 +150,14 @@ export function getEffectiveMenuCategories(menuState?: StoredMenuState): Managed
     });
 
     const extras: ManagedMenuItem[] = state.customDishes
-      .filter((record) => record.categoryId === category.id)
+      .filter(
+        (record) =>
+          Boolean(record) &&
+          record.categoryId === category.id &&
+          Boolean(record.item) &&
+          typeof record.item.id === 'string' &&
+          typeof record.item.n === 'string'
+      )
       .map((record) => {
         const patch = state.overrides[record.item.id];
         return {
@@ -237,11 +244,14 @@ export function loadCustomerOrderHistory(): StoredOrder[] {
     // Include any legacy orders saved in previous orders list
     const rawPrev = window.localStorage.getItem('annapurna_previous_orders_v1');
     const parsedPrev = rawPrev ? JSON.parse(rawPrev) : [];
-    const prevOrders: StoredOrder[] = Array.isArray(parsedPrev) ? parsedPrev : [];
+    const prevOrders: StoredOrder[] = Array.isArray(parsedPrev)
+      ? parsedPrev.filter(
+          (o): o is StoredOrder =>
+            Boolean(o) && typeof o.orderNumber === 'string' && Array.isArray(o.items)
+        )
+      : [];
     for (const prev of prevOrders) {
-      if (prev && typeof prev.orderNumber === 'string') {
-        customerIds.add(prev.orderNumber);
-      }
+      customerIds.add(prev.orderNumber);
     }
 
     if (customerIds.size === 0) return [];
@@ -249,7 +259,7 @@ export function loadCustomerOrderHistory(): StoredOrder[] {
     const matchedAdmin = adminOrders.filter((o) => customerIds.has(o.orderNumber));
     const matchedNumbers = new Set(matchedAdmin.map((o) => o.orderNumber));
     const fallbackPrev = prevOrders
-      .filter((o) => o && typeof o.orderNumber === 'string' && !matchedNumbers.has(o.orderNumber))
+      .filter((o) => !matchedNumbers.has(o.orderNumber))
       .map((o) => ({ ...o, status: o.status ?? ('Pending' as OrderStatus) }));
 
     return [...matchedAdmin, ...fallbackPrev];
