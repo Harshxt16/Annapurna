@@ -1,0 +1,259 @@
+import { MENU_CATEGORIES, MenuCategory, MenuItem } from '../data/menuData';
+import { CartItem } from '../components/MenuCategoryCard';
+
+export type OrderStatus =
+  | 'Pending'
+  | 'Preparing'
+  | 'Out for Delivery'
+  | 'Completed'
+  | 'Cancelled';
+
+export interface StoredOrder {
+  orderNumber: string;
+  customerName: string;
+  phone: string;
+  address: string;
+  paymentMode: 'Cash on Delivery' | 'UPI on Delivery';
+  orderType: 'Home Delivery' | 'Counter Pickup';
+  notes: string;
+  items: CartItem[];
+  subtotal: number;
+  hasMrpItems: boolean;
+  placedAt: string;
+  placedDate?: string;
+  status?: OrderStatus;
+}
+
+export interface ManagedMenuItem extends MenuItem {
+  available?: boolean;
+  isCustom?: boolean;
+}
+
+export interface ManagedMenuCategory extends Omit<MenuCategory, 'items'> {
+  items: ManagedMenuItem[];
+}
+
+export interface MenuOverrideEntry {
+  n?: string;
+  h?: number;
+  f?: number;
+  p?: number;
+  desc?: string;
+  price_note?: string;
+  available?: boolean;
+}
+
+export interface CustomDishRecord {
+  categoryId: string;
+  item: ManagedMenuItem;
+}
+
+export interface StoredMenuState {
+  overrides: Record<string, MenuOverrideEntry>;
+  customDishes: CustomDishRecord[];
+}
+
+export interface ShopSettings {
+  acceptingOrders: boolean;
+  freeHomeDelivery: boolean;
+  kitchenNotice: string;
+}
+
+const ADMIN_ORDERS_KEY = 'annapurna_admin_orders_v1';
+const CUSTOMER_ORDER_IDS_KEY = 'annapurna_customer_order_ids_v1';
+const MENU_STATE_KEY = 'annapurna_menu_state_v1';
+const SHOP_SETTINGS_KEY = 'annapurna_shop_settings_v1';
+export const ORDERS_UPDATED_EVENT = 'annapurna-orders-updated';
+
+export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
+  acceptingOrders: true,
+  freeHomeDelivery: true,
+  kitchenNotice: '',
+};
+
+export function loadShopSettings(): ShopSettings {
+  if (typeof window === 'undefined') return DEFAULT_SHOP_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(SHOP_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SHOP_SETTINGS;
+    const parsed = JSON.parse(raw);
+    return {
+      acceptingOrders:
+        typeof parsed.acceptingOrders === 'boolean' ? parsed.acceptingOrders : true,
+      freeHomeDelivery:
+        typeof parsed.freeHomeDelivery === 'boolean' ? parsed.freeHomeDelivery : true,
+      kitchenNotice:
+        typeof parsed.kitchenNotice === 'string' ? parsed.kitchenNotice : '',
+    };
+  } catch {
+    return DEFAULT_SHOP_SETTINGS;
+  }
+}
+
+export function saveShopSettings(settings: ShopSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SHOP_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadMenuState(): StoredMenuState {
+  if (typeof window === 'undefined') {
+    return { overrides: {}, customDishes: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(MENU_STATE_KEY);
+    if (!raw) return { overrides: {}, customDishes: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      overrides:
+        parsed && typeof parsed.overrides === 'object' && parsed.overrides !== null
+          ? parsed.overrides
+          : {},
+      customDishes: Array.isArray(parsed?.customDishes) ? parsed.customDishes : [],
+    };
+  } catch {
+    return { overrides: {}, customDishes: [] };
+  }
+}
+
+export function saveMenuState(state: StoredMenuState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(MENU_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resetMenuState(): StoredMenuState {
+  const empty: StoredMenuState = { overrides: {}, customDishes: [] };
+  saveMenuState(empty);
+  return empty;
+}
+
+export function getEffectiveMenuCategories(menuState?: StoredMenuState): ManagedMenuCategory[] {
+  const state = menuState ?? loadMenuState();
+  return MENU_CATEGORIES.map((category) => {
+    const baseItems: ManagedMenuItem[] = category.items.map((item) => {
+      const patch = state.overrides[item.id];
+      if (!patch) {
+        return { ...item, available: true };
+      }
+      return {
+        ...item,
+        ...patch,
+        available: patch.available !== undefined ? patch.available : true,
+      };
+    });
+
+    const extras: ManagedMenuItem[] = state.customDishes
+      .filter((record) => record.categoryId === category.id)
+      .map((record) => {
+        const patch = state.overrides[record.item.id];
+        return {
+          ...record.item,
+          ...(patch ?? {}),
+          available: patch?.available !== undefined ? patch.available : (record.item.available ?? true),
+          isCustom: true,
+        };
+      });
+
+    return {
+      ...category,
+      items: [...baseItems, ...extras],
+    };
+  });
+}
+
+export function loadAdminOrders(): StoredOrder[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ADMIN_ORDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is StoredOrder =>
+        Boolean(entry) &&
+        typeof entry.orderNumber === 'string' &&
+        Array.isArray(entry.items)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveAdminOrders(orders: StoredOrder[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ADMIN_ORDERS_KEY, JSON.stringify(orders.slice(0, 100)));
+    window.dispatchEvent(new Event(ORDERS_UPDATED_EVENT));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function appendAdminOrder(order: StoredOrder): StoredOrder[] {
+  const current = loadAdminOrders();
+  const next: StoredOrder[] = [
+    { ...order, status: order.status ?? 'Pending' },
+    ...current,
+  ].slice(0, 100);
+  saveAdminOrders(next);
+  return next;
+}
+
+export function recordCustomerOrderId(orderNumber: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(CUSTOMER_ORDER_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const existing = Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+    const next = [orderNumber, ...existing.filter((id) => id !== orderNumber)].slice(0, 30);
+    window.localStorage.setItem(CUSTOMER_ORDER_IDS_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(ORDERS_UPDATED_EVENT));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadCustomerOrderHistory(): StoredOrder[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const adminOrders = loadAdminOrders();
+    const rawIds = window.localStorage.getItem(CUSTOMER_ORDER_IDS_KEY);
+    const parsedIds = rawIds ? JSON.parse(rawIds) : [];
+    const customerIds = new Set<string>(
+      Array.isArray(parsedIds)
+        ? parsedIds.filter((id): id is string => typeof id === 'string')
+        : []
+    );
+
+    // Include any legacy orders saved in previous orders list
+    const rawPrev = window.localStorage.getItem('annapurna_previous_orders_v1');
+    const parsedPrev = rawPrev ? JSON.parse(rawPrev) : [];
+    const prevOrders: StoredOrder[] = Array.isArray(parsedPrev) ? parsedPrev : [];
+    for (const prev of prevOrders) {
+      if (prev && typeof prev.orderNumber === 'string') {
+        customerIds.add(prev.orderNumber);
+      }
+    }
+
+    if (customerIds.size === 0) return [];
+
+    const matchedAdmin = adminOrders.filter((o) => customerIds.has(o.orderNumber));
+    const matchedNumbers = new Set(matchedAdmin.map((o) => o.orderNumber));
+    const fallbackPrev = prevOrders
+      .filter((o) => o && typeof o.orderNumber === 'string' && !matchedNumbers.has(o.orderNumber))
+      .map((o) => ({ ...o, status: o.status ?? ('Pending' as OrderStatus) }));
+
+    return [...matchedAdmin, ...fallbackPrev];
+  } catch {
+    return [];
+  }
+}

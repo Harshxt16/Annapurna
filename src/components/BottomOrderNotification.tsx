@@ -1,0 +1,149 @@
+import React from 'react';
+import {
+  Bike,
+  CheckCircle2,
+  Clock,
+  UtensilsCrossed,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { OrderStatus, StoredOrder } from '../utils/adminStore';
+import { FolkLotusEmblem, MadhubaniMiniRibbon } from './MadhubaniMotifs';
+
+interface BottomOrderNotificationProps {
+  latestOrder: StoredOrder | null;
+  isDismissed: boolean;
+  onDismiss: () => void;
+  cartCount: number;
+  cartSubtotal: number;
+  onOpenBag: () => void;
+}
+
+function getBannerText(order: StoredOrder): string {
+  const status: OrderStatus = order.status ?? 'Pending';
+  if (status === 'Pending') {
+    return `#${order.orderNumber} · Order sent to kitchen`;
+  }
+  if (status === 'Preparing') {
+    return `#${order.orderNumber} · Cooking fresh in kitchen (30-45 mins)`;
+  }
+  if (status === 'Out for Delivery') {
+    return order.orderType === 'Counter Pickup'
+      ? `#${order.orderNumber} · Ready for pickup at H Pocket`
+      : `#${order.orderNumber} · Out for delivery in Sarita Vihar`;
+  }
+  if (status === 'Completed') {
+    return order.orderType === 'Counter Pickup'
+      ? `#${order.orderNumber} · Order picked up`
+      : `#${order.orderNumber} · Order delivered`;
+  }
+  return `#${order.orderNumber} · Order cancelled`;
+}
+
+function BannerIcon({ status }: { status: OrderStatus }) {
+  if (status === 'Pending') return <Clock className="w-4 h-4 text-[#8F5108] shrink-0" />;
+  if (status === 'Preparing') return <UtensilsCrossed className="w-4 h-4 text-[#1D3E6E] shrink-0" />;
+  if (status === 'Out for Delivery') return <Bike className="w-4 h-4 text-[#17594A] shrink-0" />;
+  if (status === 'Completed') return <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />;
+  return <XCircle className="w-4 h-4 text-[#B3261E] shrink-0" />;
+}
+
+export function BottomOrderNotification({
+  latestOrder,
+  isDismissed,
+  onDismiss,
+  cartCount,
+  cartSubtotal,
+  onOpenBag,
+}: BottomOrderNotificationProps) {
+  const showOrderBanner = Boolean(latestOrder && !isDismissed);
+
+  if (!showOrderBanner && cartCount === 0) {
+    return null;
+  }
+
+  // If no order notification is visible, show compact Madhubani glass bag bar on mobile
+  if (!showOrderBanner) {
+    return (
+      <div className="md:hidden fixed bottom-0 inset-x-0 z-40 madhubani-glass-bar text-[#1E1612] no-print">
+        <MadhubaniMiniRibbon />
+        <div className="px-4 py-2 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold tabular-nums">
+            <FolkLotusEmblem className="w-6 h-6 shrink-0" />
+            <span>
+              {cartCount} {cartCount === 1 ? 'dish' : 'dishes'} · ₹{cartSubtotal}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBag}
+            className="px-4 py-1.5 bg-[#B3261E] hover:bg-[#931E17] text-[#FFFDF7] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            View Order Bag
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const order = latestOrder!;
+  const status: OrderStatus = order.status ?? 'Pending';
+  const statusAccentClass =
+    status === 'Out for Delivery' || status === 'Completed'
+      ? 'text-[#17594A]'
+      : status === 'Preparing'
+        ? 'text-[#1D3E6E]'
+        : status === 'Cancelled'
+          ? 'text-[#B3261E]'
+          : 'text-[#8F5108]';
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-0 inset-x-0 z-40 madhubani-glass-bar text-[#1E1612] no-print"
+    >
+      <MadhubaniMiniRibbon />
+      <div className="max-w-6xl mx-auto px-4 py-2 flex items-center justify-between gap-3">
+        <a
+          href="#order-history"
+          className="flex items-center gap-2.5 min-w-0 flex-1 hover:underline underline-offset-4"
+        >
+          <FolkLotusEmblem className="w-6 h-6 shrink-0 hidden sm:block" />
+          <BannerIcon status={status} />
+          <span className={`text-xs sm:text-sm font-semibold truncate tabular-nums ${statusAccentClass}`}>
+            {getBannerText(order)}
+          </span>
+        </a>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {cartCount > 0 ? (
+            <button
+              type="button"
+              onClick={onOpenBag}
+              className="md:hidden px-3 py-1 bg-[#B3261E] text-[#FFFDF7] text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Bag ({cartCount})
+            </button>
+          ) : null}
+
+          <a
+            href="#order-history"
+            className="hidden sm:inline-block px-3 py-1 border border-[#1E1612]/40 bg-[#FFFDF7]/70 hover:bg-[#1E1612] hover:text-[#FFFDF7] text-xs font-semibold text-[#1E1612] transition-colors whitespace-nowrap shrink-0"
+          >
+            Order History
+          </a>
+
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dismiss order status notification"
+            className="p-1 text-[#5A483A] hover:text-[#1E1612] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

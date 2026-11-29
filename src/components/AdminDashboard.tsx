@@ -1,0 +1,1509 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ClipboardList,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings,
+  Trash2,
+  UtensilsCrossed,
+  X,
+} from 'lucide-react';
+import { MENU_CATEGORIES, RESTAURANT_INFO } from '../data/menuData';
+import {
+  FolkLotusEmblem,
+  MadhubaniCorner,
+  MadhubaniTopRibbon,
+} from './MadhubaniMotifs';
+import {
+  loadAdminOrders,
+  loadMenuState,
+  loadShopSettings,
+  ManagedMenuCategory,
+  ManagedMenuItem,
+  OrderStatus,
+  resetMenuState,
+  saveAdminOrders,
+  saveMenuState,
+  saveShopSettings,
+  ShopSettings,
+  StoredMenuState,
+  StoredOrder,
+  getEffectiveMenuCategories,
+} from '../utils/adminStore';
+
+type AdminTab = 'orders' | 'menu' | 'settings';
+
+interface AdminDashboardProps {
+  onExitToCustomerView: () => void;
+  onStoreChanged: () => void;
+}
+
+const ORDER_STATUSES: OrderStatus[] = [
+  'Pending',
+  'Preparing',
+  'Out for Delivery',
+  'Completed',
+  'Cancelled',
+];
+
+const STATUS_TEXT_STYLES: Record<OrderStatus, string> = {
+  Pending: 'text-[#8F5108] border-[#C97A12]',
+  Preparing: 'text-[#1D3E6E] border-[#1D3E6E]',
+  'Out for Delivery': 'text-[#17594A] border-[#17594A]',
+  Completed: 'text-[#17594A] border-[#17594A]',
+  Cancelled: 'text-[#B3261E] border-[#B3261E]',
+};
+
+export function AdminDashboard({
+  onExitToCustomerView,
+  onStoreChanged,
+}: AdminDashboardProps) {
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authMode, setAuthMode] = useState<'loading' | 'unclaimed' | 'env' | 'claimed'>('loading');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+
+  // Orders state
+  const [orders, setOrders] = useState<StoredOrder[]>(() => loadAdminOrders());
+  const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
+
+  // Quick counter/phone order form state
+  const [newGuestName, setNewGuestName] = useState('');
+  const [newGuestPhone, setNewGuestPhone] = useState('');
+  const [newGuestAddress, setNewGuestAddress] = useState('H Pocket, Sarita Vihar, Delhi');
+  const [newGuestType, setNewGuestType] = useState<'Home Delivery' | 'Counter Pickup'>('Home Delivery');
+  const [newOrderSummary, setNewOrderSummary] = useState('Malai Chaap (Full)');
+  const [newOrderTotal, setNewOrderTotal] = useState('150');
+  const [newOrderError, setNewOrderError] = useState('');
+
+  // Menu editor state
+  const [menuState, setMenuState] = useState<StoredMenuState>(() => loadMenuState());
+  const [menuSearch, setMenuSearch] = useState('');
+  const [menuCategoryFilter, setMenuCategoryFilter] = useState<string>('all');
+  const [editingItem, setEditingItem] = useState<{
+    categoryId: string;
+    item: ManagedMenuItem;
+  } | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editHalf, setEditHalf] = useState('');
+  const [editFull, setEditFull] = useState('');
+  const [editSingle, setEditSingle] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+
+  // Add new dish state
+  const [isAddDishOpen, setIsAddDishOpen] = useState(false);
+  const [addCategoryId, setAddCategoryId] = useState(MENU_CATEGORIES[3].id);
+  const [addDishName, setAddDishName] = useState('');
+  const [addPricingMode, setAddPricingMode] = useState<'half_full' | 'single'>('half_full');
+  const [addHalfPrice, setAddHalfPrice] = useState('');
+  const [addFullPrice, setAddFullPrice] = useState('');
+  const [addSinglePrice, setAddSinglePrice] = useState('');
+  const [addDishDesc, setAddDishDesc] = useState('');
+  const [addDishError, setAddDishError] = useState('');
+
+  // Shop settings state
+  const [shopSettings, setShopSettings] = useState<ShopSettings>(() => loadShopSettings());
+  const [settingsSavedNotice, setSettingsSavedNotice] = useState('');
+
+  // Prevent search engines from indexing this private admin route and load auth mode
+  useEffect(() => {
+    const robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    const previousRobots = robotsMeta?.content ?? '';
+    if (robotsMeta) {
+      robotsMeta.content = 'noindex, nofollow';
+    }
+    const previousTitle = document.title;
+    document.title = 'Annapurna Owner Desk — Private Management';
+
+    let cancelled = false;
+    fetch('/api/admin/status')
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.mode === 'env' || data?.mode === 'claimed' || data?.mode === 'unclaimed') {
+          setAuthMode(data.mode);
+        } else {
+          setAuthMode('env');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAuthError('Unable to reach authentication service.');
+          setAuthMode('env');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (robotsMeta && previousRobots) {
+        robotsMeta.content = previousRobots;
+      }
+      document.title = previousTitle;
+    };
+  }, []);
+
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (!passwordInput) {
+      setAuthError('Please enter the owner password.');
+      return;
+    }
+
+    setIsSubmittingAuth(true);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data?.error || 'Incorrect password.');
+        return;
+      }
+      setAuthToken(data.token);
+      setPasswordInput('');
+    } catch {
+      setAuthError('Unable to verify password right now.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleClaimPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    if (passwordInput.length < 6) {
+      setAuthError('Password must be at least 6 characters.');
+      return;
+    }
+    if (passwordInput !== confirmPasswordInput) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+
+    setIsSubmittingAuth(true);
+    try {
+      const res = await fetch('/api/admin/claim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data?.error || 'Could not save owner password.');
+        if (res.status === 409) {
+          setAuthMode('claimed');
+        }
+        return;
+      }
+      setAuthToken(data.token);
+      setAuthMode('claimed');
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+    } catch {
+      setAuthError('Unable to configure password right now.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleLockDesk = async () => {
+    const token = authToken;
+    setAuthToken(null);
+    setPasswordInput('');
+    setAuthError('');
+    if (token) {
+      try {
+        await fetch('/api/admin/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
+  };
+
+  const effectiveCategories: ManagedMenuCategory[] = useMemo(
+    () => getEffectiveMenuCategories(menuState),
+    [menuState]
+  );
+
+  // Order Metrics
+  const totalOrdersCount = orders.length;
+  const activeOrdersCount = orders.filter(
+    (o) => o.status !== 'Completed' && o.status !== 'Cancelled'
+  ).length;
+  const recordedRevenue = orders
+    .filter((o) => o.status !== 'Cancelled')
+    .reduce((sum, o) => sum + (o.subtotal || 0), 0);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((order) => {
+      const currentStatus = order.status ?? 'Pending';
+      if (statusFilter !== 'All' && currentStatus !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        order.orderNumber.toLowerCase().includes(q) ||
+        order.customerName.toLowerCase().includes(q) ||
+        order.phone.toLowerCase().includes(q) ||
+        order.address.toLowerCase().includes(q)
+      );
+    });
+  }, [orders, statusFilter, orderSearch]);
+
+  const handleStatusChange = (orderNumber: string, nextStatus: OrderStatus) => {
+    const updated = orders.map((order) =>
+      order.orderNumber === orderNumber ? { ...order, status: nextStatus } : order
+    );
+    setOrders(updated);
+    saveAdminOrders(updated);
+  };
+
+  const handleDeleteOrder = (orderNumber: string) => {
+    const updated = orders.filter((order) => order.orderNumber !== orderNumber);
+    setOrders(updated);
+    saveAdminOrders(updated);
+  };
+
+  const handleCreateCounterOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    setNewOrderError('');
+    if (!newGuestName.trim()) {
+      setNewOrderError('Enter customer name.');
+      return;
+    }
+    const amount = Number(newOrderTotal);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setNewOrderError('Enter a valid amount in INR.');
+      return;
+    }
+
+    const now = new Date();
+    const orderNumber = `ANP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const newOrder: StoredOrder = {
+      orderNumber,
+      customerName: newGuestName.trim(),
+      phone: newGuestPhone.trim() || 'Counter',
+      address:
+        newGuestType === 'Counter Pickup'
+          ? 'Counter Pickup — H Pocket, Sarita Vihar'
+          : newGuestAddress.trim() || 'Sarita Vihar, Delhi',
+      paymentMode: 'Cash on Delivery',
+      orderType: newGuestType,
+      notes: 'Logged from Owner Desk',
+      items: [
+        {
+          key: `manual-${orderNumber}`,
+          itemId: 'manual-entry',
+          name: newOrderSummary.trim() || 'Counter Order',
+          portion: 'Regular',
+          unitPrice: amount,
+          quantity: 1,
+        },
+      ],
+      subtotal: amount,
+      hasMrpItems: false,
+      placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+      status: 'Preparing',
+    };
+
+    const updated = [newOrder, ...orders];
+    setOrders(updated);
+    saveAdminOrders(updated);
+    setNewGuestName('');
+    setNewGuestPhone('');
+    setIsNewOrderOpen(false);
+  };
+
+  // Menu Editing Handlers
+  const filteredMenuRows = useMemo(() => {
+    const q = menuSearch.trim().toLowerCase();
+    const rows: { category: ManagedMenuCategory; item: ManagedMenuItem }[] = [];
+    for (const cat of effectiveCategories) {
+      if (menuCategoryFilter !== 'all' && cat.id !== menuCategoryFilter) continue;
+      for (const item of cat.items) {
+        if (q && !item.n.toLowerCase().includes(q) && !cat.name.toLowerCase().includes(q)) {
+          continue;
+        }
+        rows.push({ category: cat, item });
+      }
+    }
+    return rows;
+  }, [effectiveCategories, menuSearch, menuCategoryFilter]);
+
+  const handleToggleAvailability = (item: ManagedMenuItem) => {
+    const nextAvailable = item.available === false ? true : false;
+    const nextState: StoredMenuState = {
+      ...menuState,
+      overrides: {
+        ...menuState.overrides,
+        [item.id]: {
+          ...(menuState.overrides[item.id] ?? {}),
+          available: nextAvailable,
+        },
+      },
+    };
+    setMenuState(nextState);
+    saveMenuState(nextState);
+    onStoreChanged();
+  };
+
+  const startEditingItem = (categoryId: string, item: ManagedMenuItem) => {
+    setEditingItem({ categoryId, item });
+    setEditName(item.n);
+    setEditHalf(item.h !== undefined ? String(item.h) : '');
+    setEditFull(item.f !== undefined ? String(item.f) : '');
+    setEditSingle(item.p !== undefined ? String(item.p) : '');
+    setEditDesc(item.desc ?? '');
+  };
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem || !editName.trim()) return;
+
+    const patch: StoredMenuState['overrides'][string] = {
+      ...(menuState.overrides[editingItem.item.id] ?? {}),
+      n: editName.trim(),
+      desc: editDesc.trim() || undefined,
+    };
+
+    if (editHalf.trim() !== '' && editFull.trim() !== '') {
+      const hNum = Number(editHalf);
+      const fNum = Number(editFull);
+      if (Number.isFinite(hNum) && Number.isFinite(fNum) && hNum > 0 && fNum > 0) {
+        patch.h = hNum;
+        patch.f = fNum;
+        delete patch.p;
+      }
+    } else if (editSingle.trim() !== '') {
+      const pNum = Number(editSingle);
+      if (Number.isFinite(pNum) && pNum > 0) {
+        patch.p = pNum;
+        delete patch.h;
+        delete patch.f;
+      }
+    }
+
+    const nextState: StoredMenuState = {
+      ...menuState,
+      overrides: {
+        ...menuState.overrides,
+        [editingItem.item.id]: patch,
+      },
+    };
+    setMenuState(nextState);
+    saveMenuState(nextState);
+    onStoreChanged();
+    setEditingItem(null);
+  };
+
+  const handleAddNewDish = (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddDishError('');
+    if (!addDishName.trim()) {
+      setAddDishError('Please enter a dish name.');
+      return;
+    }
+
+    const newId = `custom-${Date.now()}`;
+    const newItem: ManagedMenuItem = {
+      id: newId,
+      n: addDishName.trim(),
+      available: true,
+      isCustom: true,
+      desc: addDishDesc.trim() || undefined,
+    };
+
+    if (addPricingMode === 'half_full') {
+      const hVal = Number(addHalfPrice);
+      const fVal = Number(addFullPrice);
+      if (!Number.isFinite(hVal) || !Number.isFinite(fVal) || hVal <= 0 || fVal <= 0) {
+        setAddDishError('Enter valid Half and Full prices in INR.');
+        return;
+      }
+      newItem.h = hVal;
+      newItem.f = fVal;
+    } else {
+      const pVal = Number(addSinglePrice);
+      if (!Number.isFinite(pVal) || pVal <= 0) {
+        setAddDishError('Enter a valid price in INR.');
+        return;
+      }
+      newItem.p = pVal;
+    }
+
+    const nextState: StoredMenuState = {
+      ...menuState,
+      customDishes: [
+        ...menuState.customDishes,
+        { categoryId: addCategoryId, item: newItem },
+      ],
+    };
+    setMenuState(nextState);
+    saveMenuState(nextState);
+    onStoreChanged();
+
+    setAddDishName('');
+    setAddHalfPrice('');
+    setAddFullPrice('');
+    setAddSinglePrice('');
+    setAddDishDesc('');
+    setIsAddDishOpen(false);
+  };
+
+  const handleResetMenu = () => {
+    const fresh = resetMenuState();
+    setMenuState(fresh);
+    onStoreChanged();
+  };
+
+  const handleUpdateSettings = (patch: Partial<ShopSettings>) => {
+    const next = { ...shopSettings, ...patch };
+    setShopSettings(next);
+    saveShopSettings(next);
+    onStoreChanged();
+    setSettingsSavedNotice('Saved to browser storage');
+    setTimeout(() => setSettingsSavedNotice(''), 2000);
+  };
+
+  const handleExportMenuJson = () => {
+    const payload = {
+      restaurant: RESTAURANT_INFO.restaurant,
+      location: RESTAURANT_INFO.location,
+      currency: RESTAURANT_INFO.currency,
+      free_home_delivery: shopSettings.freeHomeDelivery,
+      categories: effectiveCategories.map((c) => ({
+        name: c.name,
+        items: c.items.map((item) => ({
+          n: item.n,
+          ...(item.h !== undefined ? { h: item.h } : {}),
+          ...(item.f !== undefined ? { f: item.f } : {}),
+          ...(item.p !== undefined ? { p: item.p } : {}),
+          ...(item.price_note ? { price_note: item.price_note } : {}),
+          ...(item.desc ? { desc: item.desc } : {}),
+          ...(item.available === false ? { available: false } : {}),
+        })),
+      })),
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'annapurna-menu.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const totalDishesCount = effectiveCategories.reduce((s, c) => s + c.items.length, 0);
+  const soldOutCount = effectiveCategories.reduce(
+    (s, c) => s + c.items.filter((i) => i.available === false).length,
+    0
+  );
+
+  if (!authToken) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#FAF3E3] text-[#1E1612]">
+        <MadhubaniTopRibbon />
+
+        <main className="flex-1 flex items-center justify-center px-4 py-12">
+          <section
+            aria-labelledby="owner-auth-heading"
+            className="relative w-full max-w-md bg-[#FFFDF7] madhubani-frame p-7 sm:p-9"
+          >
+            <MadhubaniCorner position="top-left" />
+            <MadhubaniCorner position="top-right" />
+            <MadhubaniCorner position="bottom-left" />
+            <MadhubaniCorner position="bottom-right" />
+
+            <div className="text-center space-y-2 mb-6">
+              <FolkLotusEmblem className="w-12 h-12 mx-auto" />
+              <p className="text-xs font-semibold text-[#5A483A]">
+                {RESTAURANT_INFO.restaurant} · Owner Desk
+              </p>
+              <h1
+                id="owner-auth-heading"
+                className="font-display text-3xl text-[#1E1612]"
+              >
+                {authMode === 'unclaimed' ? 'Set Owner Password' : 'Owner Verification'}
+              </h1>
+            </div>
+
+            {authMode === 'loading' ? (
+              <div className="py-8 text-center text-sm text-[#5A483A]">
+                Checking security status...
+              </div>
+            ) : authMode === 'unclaimed' ? (
+              <form onSubmit={handleClaimPassword} className="space-y-4">
+                <p className="text-xs text-[#5A483A] leading-relaxed bg-[#FAF3E3] p-3 border border-[#1E1612]/20">
+                  No server secret is set yet. Claim your owner password for this session, or configure <span className="font-semibold text-[#1E1612]">ADMIN_DASHBOARD_PASSWORD</span> in Secrets before sharing.
+                </p>
+
+                <div>
+                  <label htmlFor="claim-password" className="block text-xs font-semibold text-[#1E1612] mb-1">
+                    Owner Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="claim-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      autoComplete="new-password"
+                      placeholder="Enter password (min 6 chars)"
+                      className="w-full pl-3 pr-10 py-2.5 text-sm bg-[#FAF3E3] border border-[#1E1612]/35 text-[#1E1612] focus:outline-none focus:border-[#B3261E]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#5A483A] hover:text-[#1E1612] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="claim-confirm" className="block text-xs font-semibold text-[#1E1612] mb-1">
+                    Confirm Password
+                  </label>
+                  <input
+                    id="claim-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    value={confirmPasswordInput}
+                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="Re-enter password"
+                    className="w-full px-3 py-2.5 text-sm bg-[#FAF3E3] border border-[#1E1612]/35 text-[#1E1612] focus:outline-none focus:border-[#B3261E]"
+                  />
+                </div>
+
+                {authError ? (
+                  <p role="alert" className="text-xs font-semibold text-[#B3261E]">
+                    {authError}
+                  </p>
+                ) : null}
+
+                <button
+                  type="submit"
+                  disabled={isSubmittingAuth}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 min-h-[42px] bg-[#B3261E] hover:bg-[#931E17] disabled:opacity-60 text-[#FFFDF7] text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>{isSubmittingAuth ? 'Saving...' : 'Save & Open Dashboard'}</span>
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleAdminLogin} className="space-y-4">
+                <div>
+                  <label htmlFor="admin-password" className="block text-xs font-semibold text-[#1E1612] mb-1">
+                    Enter Owner Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="admin-password"
+                      type={showPassword ? 'text' : 'password'}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="Enter password"
+                      className="w-full pl-3 pr-10 py-2.5 text-sm bg-[#FAF3E3] border border-[#1E1612]/35 text-[#1E1612] focus:outline-none focus:border-[#B3261E]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#5A483A] hover:text-[#1E1612] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {authError ? (
+                  <p role="alert" className="text-xs font-semibold text-[#B3261E]">
+                    {authError}
+                  </p>
+                ) : null}
+
+                <button
+                  type="submit"
+                  disabled={isSubmittingAuth}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 min-h-[42px] bg-[#B3261E] hover:bg-[#931E17] disabled:opacity-60 text-[#FFFDF7] text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>{isSubmittingAuth ? 'Verifying...' : 'Unlock Dashboard'}</span>
+                </button>
+              </form>
+            )}
+
+            <div className="mt-5 pt-4 border-t border-[#1E1612]/15 text-center">
+              <button
+                type="button"
+                onClick={onExitToCustomerView}
+                className="text-xs font-semibold text-[#5A483A] hover:text-[#1E1612] hover:underline cursor-pointer"
+              >
+                Return to Customer Website
+              </button>
+            </div>
+          </section>
+        </main>
+
+        <MadhubaniTopRibbon />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FAF3E3] text-[#1E1612] flex flex-col lg:flex-row">
+      {/* Left Sidebar Navigation (256px on desktop) */}
+      <aside className="lg:w-64 shrink-0 bg-[#FFFDF7] border-b lg:border-b-0 lg:border-r border-[#1E1612]/25 flex flex-col justify-between">
+        <div>
+          <div className="px-5 py-4 border-b border-[#1E1612]/20">
+            <h1 className="font-display text-2xl text-[#1E1612]">Annapurna</h1>
+            <p className="text-xs font-medium text-[#5A483A] mt-0.5">
+              Owner Desk · H Pocket, Sarita Vihar
+            </p>
+          </div>
+
+          <nav aria-label="Admin sections" className="p-3 flex lg:flex-col gap-1.5 overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setActiveTab('orders')}
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'orders'
+                  ? 'bg-[#B3261E] text-[#FFFDF7]'
+                  : 'text-[#1E1612] hover:bg-[#FAF3E3]'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4 shrink-0" />
+              <span>Orders Queue ({orders.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('menu')}
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'menu'
+                  ? 'bg-[#B3261E] text-[#FFFDF7]'
+                  : 'text-[#1E1612] hover:bg-[#FAF3E3]'
+              }`}
+            >
+              <UtensilsCrossed className="w-4 h-4 shrink-0" />
+              <span>Menu &amp; Rates ({totalDishesCount})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('settings')}
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'settings'
+                  ? 'bg-[#B3261E] text-[#FFFDF7]'
+                  : 'text-[#1E1612] hover:bg-[#FAF3E3]'
+              }`}
+            >
+              <Settings className="w-4 h-4 shrink-0" />
+              <span>Kitchen Settings</span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="hidden lg:block p-4 border-t border-[#1E1612]/20 space-y-2 text-xs text-[#5A483A]">
+          <p className="font-semibold text-[#1E1612]">
+            Store Status: {shopSettings.acceptingOrders ? 'Accepting Orders' : 'Paused'}
+          </p>
+          <p>
+            Unavailable Dishes: <span className="tabular-nums font-semibold">{soldOutCount}</span>
+          </p>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar Contract */}
+        <header className="bg-[#FFFDF7] border-b border-[#1E1612]/25 px-5 sm:px-8 py-3.5 flex items-center justify-between gap-4">
+          <div className="text-sm font-medium text-[#5A483A] truncate">
+            <span>Owner Desk</span>
+            <span className="mx-2">/</span>
+            <span className="font-semibold text-[#1E1612]">
+              {activeTab === 'orders'
+                ? 'Orders Queue'
+                : activeTab === 'menu'
+                  ? 'Menu & Pricing'
+                  : 'Kitchen Settings'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleLockDesk}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] border border-[#1E1612]/40 bg-[#FFFDF7] hover:bg-[#FAF3E3] text-xs font-semibold text-[#1E1612] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Lock Desk</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExitToCustomerView}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] border border-[#1E1612]/40 bg-[#FAF3E3] hover:bg-[#F2E5CA] text-xs font-semibold text-[#1E1612] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Customer View</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-5 sm:p-8 max-w-6xl w-full space-y-6">
+          {/* TAB 1: ORDERS QUEUE */}
+          {activeTab === 'orders' ? (
+            <>
+              {/* Metrics Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-4">
+                  <p className="text-xs font-medium text-[#5A483A]">Total Logged Orders</p>
+                  <p className="text-2xl font-bold tabular-nums text-[#1E1612] mt-1">
+                    {totalOrdersCount}
+                  </p>
+                </div>
+                <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-4">
+                  <p className="text-xs font-medium text-[#5A483A]">Active Kitchen Queue</p>
+                  <p className="text-2xl font-bold tabular-nums text-[#1D3E6E] mt-1">
+                    {activeOrdersCount}
+                  </p>
+                </div>
+                <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-4">
+                  <p className="text-xs font-medium text-[#5A483A]">Recorded Order Value</p>
+                  <p className="text-2xl font-bold tabular-nums text-[#17594A] mt-1">
+                    ₹{recordedRevenue}
+                  </p>
+                </div>
+              </div>
+
+              {/* Toolbar */}
+              <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {(['All', ...ORDER_STATUSES] as const).map((status) => (
+                    <button
+                      key={status}
+                      type="button"
+                      onClick={() => setStatusFilter(status)}
+                      className={`px-3 py-1.5 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        statusFilter === status
+                          ? 'bg-[#1E1612] text-[#FFFDF7] border-[#1E1612]'
+                          : 'bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/25 hover:bg-[#F2E5CA]'
+                      }`}
+                    >
+                      {status}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="relative w-52 sm:w-60">
+                    <Search className="w-4 h-4 text-[#5A483A] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      placeholder="Search order #, phone..."
+                      aria-label="Search orders"
+                      className="w-full pl-8 pr-3 py-1.5 min-h-[38px] bg-[#FAF3E3] border border-[#1E1612]/30 text-xs text-[#1E1612] focus:outline-none focus:border-[#B3261E]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsNewOrderOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] bg-[#B3261E] hover:bg-[#931E17] text-[#FFFDF7] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Log Counter Order</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Quick Counter Order Form */}
+              {isNewOrderOpen ? (
+                <form
+                  onSubmit={handleCreateCounterOrder}
+                  className="bg-[#FFFDF7] border border-[#1E1612] p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between border-b border-[#1E1612]/15 pb-2.5">
+                    <h2 className="font-display text-lg text-[#1E1612]">
+                      Log Phone or Walk-In Order
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setIsNewOrderOpen(false)}
+                      aria-label="Close new order form"
+                      className="p-1 text-[#5A483A] hover:text-[#1E1612] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Customer Name</label>
+                      <input
+                        type="text"
+                        value={newGuestName}
+                        onChange={(e) => setNewGuestName(e.target.value)}
+                        placeholder="e.g. Amit Verma"
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Phone</label>
+                      <input
+                        type="tel"
+                        value={newGuestPhone}
+                        onChange={(e) => setNewGuestPhone(e.target.value)}
+                        placeholder="Mobile number"
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Service Type</label>
+                      <select
+                        value={newGuestType}
+                        onChange={(e) =>
+                          setNewGuestType(e.target.value as 'Home Delivery' | 'Counter Pickup')
+                        }
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      >
+                        <option value="Home Delivery">Home Delivery</option>
+                        <option value="Counter Pickup">Counter Pickup</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold mb-1">Items Summary</label>
+                      <input
+                        type="text"
+                        value={newOrderSummary}
+                        onChange={(e) => setNewOrderSummary(e.target.value)}
+                        placeholder="e.g. 2x Malai Chaap Full, 4x Tawa Roti"
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Total Amount (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={newOrderTotal}
+                        onChange={(e) => setNewOrderTotal(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  {newGuestType === 'Home Delivery' ? (
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Delivery Address</label>
+                      <input
+                        type="text"
+                        value={newGuestAddress}
+                        onChange={(e) => setNewGuestAddress(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      />
+                    </div>
+                  ) : null}
+
+                  {newOrderError ? (
+                    <p className="text-xs font-semibold text-[#B3261E]">{newOrderError}</p>
+                  ) : null}
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsNewOrderOpen(false)}
+                      className="px-4 py-2 text-xs font-semibold border border-[#1E1612]/30 bg-[#FAF3E3] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-semibold bg-[#B3261E] text-[#FFFDF7] cursor-pointer"
+                    >
+                      Save to Queue
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              {/* Orders Table / Empty State */}
+              {filteredOrders.length === 0 ? (
+                <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-10 text-center">
+                  <p className="font-display text-2xl text-[#1E1612]">
+                    No orders in this view
+                  </p>
+                  <p className="text-sm text-[#5A483A] mt-1.5 max-w-md mx-auto">
+                    Confirmed customer orders from the menu and walk-in orders logged from the desk appear here.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setIsNewOrderOpen(true)}
+                    className="mt-4 px-4 py-2.5 bg-[#B3261E] text-[#FFFDF7] text-xs font-semibold cursor-pointer"
+                  >
+                    Log First Counter Order
+                  </button>
+                </div>
+              ) : (
+                <div className="bg-[#FFFDF7] border border-[#1E1612]/25 overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[720px]">
+                    <thead>
+                      <tr className="border-b border-[#1E1612]/20 bg-[#FAF3E3] text-xs font-semibold text-[#5A483A]">
+                        <th className="py-3 px-4">Order</th>
+                        <th className="py-3 px-4">Guest &amp; Address</th>
+                        <th className="py-3 px-4">Items</th>
+                        <th className="py-3 px-4 text-right">Amount</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1E1612]/15 text-sm">
+                      {filteredOrders.map((order) => {
+                        const currentStatus = order.status ?? 'Pending';
+                        return (
+                          <tr key={order.orderNumber} className="hover:bg-[#FAF3E3]/60">
+                            <td className="py-3 px-4 align-top whitespace-nowrap">
+                              <div className="font-semibold tabular-nums text-[#1E1612]">
+                                #{order.orderNumber}
+                              </div>
+                              <div className="text-xs text-[#5A483A] tabular-nums">
+                                {order.placedDate ? `${order.placedDate} · ` : ''}
+                                {order.placedAt}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 align-top">
+                              <div className="font-semibold text-[#1E1612]">
+                                {order.customerName}
+                              </div>
+                              <div className="text-xs text-[#5A483A] tabular-nums">
+                                {order.phone} · {order.orderType}
+                              </div>
+                              <div className="text-xs text-[#5A483A] mt-0.5 max-w-xs truncate">
+                                {order.address}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 align-top text-xs text-[#1E1612] max-w-xs">
+                              {order.items
+                                .map((i) => `${i.quantity} × ${i.name} (${i.portion})`)
+                                .join(', ')}
+                              {order.notes ? (
+                                <p className="text-[#5A483A] mt-1">Note: {order.notes}</p>
+                              ) : null}
+                            </td>
+                            <td className="py-3 px-4 align-top text-right font-semibold tabular-nums whitespace-nowrap">
+                              ₹{order.subtotal}
+                              {order.hasMrpItems ? ' + MRP' : ''}
+                            </td>
+                            <td className="py-3 px-4 align-top">
+                              <select
+                                aria-label={`Status for order ${order.orderNumber}`}
+                                value={currentStatus}
+                                onChange={(e) =>
+                                  handleStatusChange(order.orderNumber, e.target.value as OrderStatus)
+                                }
+                                className={`px-2.5 py-1.5 text-xs font-semibold bg-[#FFFDF7] border ${STATUS_TEXT_STYLES[currentStatus]} cursor-pointer`}
+                              >
+                                {ORDER_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    {s}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-3 px-4 align-top text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteOrder(order.orderNumber)}
+                                aria-label={`Delete order ${order.orderNumber}`}
+                                className="p-1.5 text-[#5A483A] hover:text-[#B3261E] cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          ) : null}
+
+          {/* TAB 2: MENU & PRICING */}
+          {activeTab === 'menu' ? (
+            <>
+              <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative w-56">
+                    <Search className="w-4 h-4 text-[#5A483A] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={menuSearch}
+                      onChange={(e) => setMenuSearch(e.target.value)}
+                      placeholder="Filter dishes..."
+                      aria-label="Filter dishes in admin"
+                      className="w-full pl-8 pr-3 py-1.5 min-h-[38px] bg-[#FAF3E3] border border-[#1E1612]/30 text-xs text-[#1E1612]"
+                    />
+                  </div>
+
+                  <select
+                    aria-label="Filter by menu category"
+                    value={menuCategoryFilter}
+                    onChange={(e) => setMenuCategoryFilter(e.target.value)}
+                    className="px-3 py-1.5 min-h-[38px] bg-[#FAF3E3] border border-[#1E1612]/30 text-xs font-semibold text-[#1E1612]"
+                  >
+                    <option value="all">All Categories (11)</option>
+                    {MENU_CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleResetMenu}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] border border-[#1E1612]/35 bg-[#FAF3E3] hover:bg-[#F2E5CA] text-xs font-semibold text-[#1E1612] whitespace-nowrap cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset Board Rates</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsAddDishOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] bg-[#B3261E] hover:bg-[#931E17] text-[#FFFDF7] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Dish</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Add Dish Form */}
+              {isAddDishOpen ? (
+                <form
+                  onSubmit={handleAddNewDish}
+                  className="bg-[#FFFDF7] border border-[#1E1612] p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between border-b border-[#1E1612]/15 pb-2">
+                    <h2 className="font-display text-lg text-[#1E1612]">Add New Dish to Menu</h2>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddDishOpen(false)}
+                      aria-label="Close add dish form"
+                      className="p-1 text-[#5A483A] hover:text-[#1E1612] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Category</label>
+                      <select
+                        value={addCategoryId}
+                        onChange={(e) => setAddCategoryId(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      >
+                        {MENU_CATEGORIES.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Dish Name</label>
+                      <input
+                        type="text"
+                        value={addDishName}
+                        onChange={(e) => setAddDishName(e.target.value)}
+                        placeholder="e.g. Special Tandoori Chaap"
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Pricing Style</label>
+                      <select
+                        value={addPricingMode}
+                        onChange={(e) => setAddPricingMode(e.target.value as 'half_full' | 'single')}
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      >
+                        <option value="half_full">Half &amp; Full</option>
+                        <option value="single">Single Price</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {addPricingMode === 'half_full' ? (
+                      <>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Half Price (₹)</label>
+                          <input
+                            type="number"
+                            value={addHalfPrice}
+                            onChange={(e) => setAddHalfPrice(e.target.value)}
+                            placeholder="100"
+                            className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Full Price (₹)</label>
+                          <input
+                            type="number"
+                            value={addFullPrice}
+                            onChange={(e) => setAddFullPrice(e.target.value)}
+                            placeholder="180"
+                            className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-semibold mb-1">Rate (₹)</label>
+                        <input
+                          type="number"
+                          value={addSinglePrice}
+                          onChange={(e) => setAddSinglePrice(e.target.value)}
+                          placeholder="120"
+                          className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                        />
+                      </div>
+                    )}
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">Short Note (Optional)</label>
+                      <input
+                        type="text"
+                        value={addDishDesc}
+                        onChange={(e) => setAddDishDesc(e.target.value)}
+                        placeholder="Optional description"
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      />
+                    </div>
+                  </div>
+
+                  {addDishError ? (
+                    <p className="text-xs font-semibold text-[#B3261E]">{addDishError}</p>
+                  ) : null}
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsAddDishOpen(false)}
+                      className="px-4 py-2 text-xs font-semibold border border-[#1E1612]/30 bg-[#FAF3E3] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-semibold bg-[#B3261E] text-[#FFFDF7] cursor-pointer"
+                    >
+                      Add to Menu
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              {/* Inline Edit Panel */}
+              {editingItem ? (
+                <form
+                  onSubmit={handleSaveEdit}
+                  className="bg-[#FFFDF7] border border-[#1E1612] p-5 space-y-4"
+                >
+                  <div className="flex items-center justify-between border-b border-[#1E1612]/15 pb-2">
+                    <h2 className="font-display text-lg text-[#1E1612]">
+                      Edit Rate — {editingItem.item.n}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setEditingItem(null)}
+                      aria-label="Close edit dish form"
+                      className="p-1 text-[#5A483A] hover:text-[#1E1612] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold mb-1">Dish Name</label>
+                      <input
+                        type="text"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                      />
+                    </div>
+                    {editingItem.item.h !== undefined || editingItem.item.f !== undefined ? (
+                      <>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Half (₹)</label>
+                          <input
+                            type="number"
+                            value={editHalf}
+                            onChange={(e) => setEditHalf(e.target.value)}
+                            className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1">Full (₹)</label>
+                          <input
+                            type="number"
+                            value={editFull}
+                            onChange={(e) => setEditFull(e.target.value)}
+                            className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                          />
+                        </div>
+                      </>
+                    ) : editingItem.item.p !== undefined ? (
+                      <div>
+                        <label className="block text-xs font-semibold mb-1">Rate (₹)</label>
+                        <input
+                          type="number"
+                          value={editSingle}
+                          onChange={(e) => setEditSingle(e.target.value)}
+                          className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30 tabular-nums"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Description (Optional)</label>
+                    <input
+                      type="text"
+                      value={editDesc}
+                      onChange={(e) => setEditDesc(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/30"
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingItem(null)}
+                      className="px-4 py-2 text-xs font-semibold border border-[#1E1612]/30 bg-[#FAF3E3] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-xs font-semibold bg-[#17594A] text-[#FFFDF7] cursor-pointer"
+                    >
+                      Save Changes
+                    </button>
+                  </div>
+                </form>
+              ) : null}
+
+              {/* High-Density Menu Pricing Table */}
+              <div className="bg-[#FFFDF7] border border-[#1E1612]/25 overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[640px]">
+                  <thead>
+                    <tr className="border-b border-[#1E1612]/20 bg-[#FAF3E3] text-xs font-semibold text-[#5A483A]">
+                      <th className="py-3 px-4">Dish Name</th>
+                      <th className="py-3 px-4">Category</th>
+                      <th className="py-3 px-4 text-right">Half</th>
+                      <th className="py-3 px-4 text-right">Full / Rate</th>
+                      <th className="py-3 px-4">Stock</th>
+                      <th className="py-3 px-4 text-right">Edit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#1E1612]/12 text-sm">
+                    {filteredMenuRows.map(({ category, item }) => {
+                      const isAvailable = item.available !== false;
+                      return (
+                        <tr key={item.id} className="hover:bg-[#FAF3E3]/55">
+                          <td className="py-2.5 px-4 font-medium text-[#1E1612]">
+                            {item.n}
+                          </td>
+                          <td className="py-2.5 px-4 text-xs text-[#5A483A]">
+                            {category.name}
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums text-[#1E1612]">
+                            {item.h !== undefined ? `₹${item.h}` : '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-semibold tabular-nums text-[#1E1612]">
+                            {item.f !== undefined
+                              ? `₹${item.f}`
+                              : item.p !== undefined
+                                ? `₹${item.p}`
+                                : item.price_note || 'On MRP'}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAvailability(item)}
+                              className={`px-2.5 py-1 text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                                isAvailable
+                                  ? 'border-[#17594A] text-[#17594A] bg-[#FFFDF7] hover:bg-[#17594A] hover:text-[#FFFDF7]'
+                                  : 'border-[#B3261E] text-[#B3261E] bg-[#FAF3E3] hover:bg-[#B3261E] hover:text-[#FFFDF7]'
+                              }`}
+                            >
+                              {isAvailable ? 'Available' : 'Sold Out'}
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => startEditingItem(category.id, item)}
+                              className="px-2.5 py-1 text-xs font-semibold border border-[#1E1612]/30 bg-[#FAF3E3] hover:bg-[#F2E5CA] cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : null}
+
+          {/* TAB 3: KITCHEN SETTINGS */}
+          {activeTab === 'settings' ? (
+            <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-6 max-w-2xl space-y-6">
+              <div className="border-b border-[#1E1612]/15 pb-3 flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-2xl text-[#1E1612]">Kitchen &amp; Delivery Settings</h2>
+                  <p className="text-xs text-[#5A483A] mt-0.5">
+                    Updates apply immediately on this browser to the live customer menu.
+                  </p>
+                </div>
+                {settingsSavedNotice ? (
+                  <span className="text-xs font-semibold text-[#17594A]">
+                    {settingsSavedNotice}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2 border-b border-[#1E1612]/12">
+                <div>
+                  <p className="text-sm font-semibold text-[#1E1612]">Accept Online Orders</p>
+                  <p className="text-xs text-[#5A483A]">
+                    Pause incoming customer orders during rush hours or closing time.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateSettings({ acceptingOrders: !shopSettings.acceptingOrders })
+                  }
+                  className={`px-4 py-2 min-w-[110px] text-xs font-semibold border cursor-pointer ${
+                    shopSettings.acceptingOrders
+                      ? 'bg-[#17594A] text-[#FFFDF7] border-[#17594A]'
+                      : 'bg-[#FAF3E3] text-[#B3261E] border-[#B3261E]'
+                  }`}
+                >
+                  {shopSettings.acceptingOrders ? 'Open' : 'Paused'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 py-2 border-b border-[#1E1612]/12">
+                <div>
+                  <p className="text-sm font-semibold text-[#1E1612]">Free Home Delivery</p>
+                  <p className="text-xs text-[#5A483A]">
+                    Display Free Home Delivery for Sarita Vihar orders.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleUpdateSettings({ freeHomeDelivery: !shopSettings.freeHomeDelivery })
+                  }
+                  className={`px-4 py-2 min-w-[110px] text-xs font-semibold border cursor-pointer ${
+                    shopSettings.freeHomeDelivery
+                      ? 'bg-[#17594A] text-[#FFFDF7] border-[#17594A]'
+                      : 'bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/35'
+                  }`}
+                >
+                  {shopSettings.freeHomeDelivery ? 'Enabled' : 'Disabled'}
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor="kitchen-notice" className="block text-sm font-semibold text-[#1E1612]">
+                  Menu Notice Line (Optional)
+                </label>
+                <p className="text-xs text-[#5A483A]">
+                  Leave blank to hide, or enter a short note shown at the top of the menu card (e.g. timings or special updates).
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    id="kitchen-notice"
+                    type="text"
+                    value={shopSettings.kitchenNotice}
+                    onChange={(e) => handleUpdateSettings({ kitchenNotice: e.target.value })}
+                    placeholder="e.g. Open 12:00 PM – 11:00 PM · Fresh Tandoor Ready"
+                    className="flex-1 px-3 py-2 text-sm bg-[#FAF3E3] border border-[#1E1612]/35 text-[#1E1612]"
+                  />
+                  {shopSettings.kitchenNotice ? (
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateSettings({ kitchenNotice: '' })}
+                      className="px-3 py-2 text-xs font-semibold border border-[#1E1612]/35 bg-[#FAF3E3] cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-[#1E1612]/15 flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold text-[#1E1612]">Download Menu Backup</p>
+                  <p className="text-xs text-[#5A483A]">
+                    Export current categories, dishes, and updated rates as JSON.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportMenuJson}
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] border border-[#1E1612] bg-[#FAF3E3] hover:bg-[#F2E5CA] text-xs font-semibold text-[#1E1612] cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Export Menu JSON</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </main>
+      </div>
+    </div>
+  );
+}

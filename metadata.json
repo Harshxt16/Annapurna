@@ -1,0 +1,6 @@
+{
+  "name": "Annapurna Restaurant Menu",
+  "description": "Traditional Indian Madhubani & hand-painted menu card and local delivery ordering for Annapurna Restaurant, H Pocket, Sarita Vihar, Delhi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

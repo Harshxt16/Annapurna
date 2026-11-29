@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Yatra One", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --paper-canvas: #faf3e3;
+  --paper-card: #fffdf7;
+  --paper-warm: #f2e5ca;
+  --ink-primary: #1e1612;
+  --ink-secondary: #5a483a;
+  --sindoor: #b3261e;
+  --haldi: #c97a12;
+  --peacock: #17594a;
+  --neel: #1d3e6e;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--paper-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  background-image:
+    radial-gradient(rgba(179, 38, 30, 0.025) 1px, transparent 0),
+    radial-gradient(rgba(30, 22, 18, 0.02) 1px, transparent 0);
+  background-size: 32px 32px;
+  background-position: 0 0, 16px 16px;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle handmade kachni double-line framing */
+.madhubani-frame {
+  border: 1.5px solid #2a1e17;
+  box-shadow:
+    inset 0 0 0 3px #fffdf7,
+    inset 0 0 0 4.5px #b3261e;
+}
+
+.madhubani-sheet {
+  border: 1.5px solid #2a1e17;
+  box-shadow:
+    inset 0 0 0 3px #fffdf7,
+    inset 0 0 0 4px rgba(201, 122, 18, 0.45);
+}
+
+.madhubani-glass {
+  background-color: rgba(255, 253, 247, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1.5px solid rgba(42, 30, 23, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 0 0 3px rgba(255, 253, 247, 0.45),
+    inset 0 0 0 4.5px rgba(179, 38, 30, 0.55),
+    0 12px 32px -12px rgba(30, 22, 18, 0.16);
+}
+
+.madhubani-glass-bar {
+  background-color: rgba(255, 253, 247, 0.82);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1.5px solid #2a1e17;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    0 -8px 28px -8px rgba(30, 22, 18, 0.18);
+}
+
+/* Hide scrollbars cleanly for horizontal category rail */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .madhubani-sheet,
+  .madhubani-frame {
+    break-inside: avoid;
+    box-shadow: none !important;
+    border: 1.5px solid #1e1612 !important;
+  }
+}
