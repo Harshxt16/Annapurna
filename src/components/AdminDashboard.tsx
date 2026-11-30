@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ClipboardList,
+  Cloud,
   Download,
   ExternalLink,
   Eye,
@@ -8,6 +9,8 @@ import {
   KeyRound,
   Lock,
   Plus,
+  QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -22,11 +25,15 @@ import {
   MadhubaniTopRibbon,
 } from './MadhubaniMotifs';
 import {
+  generateOrderNumber,
+  getEffectiveMenuCategories,
+  getOrderStatusLabel,
   loadAdminOrders,
   loadMenuState,
   loadShopSettings,
   ManagedMenuCategory,
   ManagedMenuItem,
+  ORDERS_UPDATED_EVENT,
   OrderStatus,
   resetMenuState,
   saveAdminOrders,
@@ -35,10 +42,26 @@ import {
   ShopSettings,
   StoredMenuState,
   StoredOrder,
-  getEffectiveMenuCategories,
+  upsertAdminOrdersCache,
 } from '../utils/adminStore';
+import { AdminQrScanner } from './AdminQrScanner';
+import { playLoudOrderAlert, vibrateOrderAlert } from '../utils/soundAlert';
+import { useFirebase } from '../contexts/FirebaseContext';
+import {
+  createAdminOrderOnServer,
+  createOrderInFirestore,
+  deleteOrderInFirestore,
+  deleteOrderOnServer,
+  fetchAdminOrdersFromServer,
+  saveSettingsToServerAndCloud,
+  subscribeAdminOrdersFromFirestore,
+  subscribeServerSyncStream,
+  subscribeSettingsFromFirestore,
+  updateOrderStatusInFirestore,
+  updateOrderStatusOnServer,
+} from '../utils/cloudSync';
 
-type AdminTab = 'orders' | 'menu' | 'settings';
+type AdminTab = 'orders' | 'scanner' | 'menu' | 'settings';
 
 interface AdminDashboardProps {
   onExitToCustomerView: () => void;
@@ -50,6 +73,7 @@ const ORDER_STATUSES: OrderStatus[] = [
   'Preparing',
   'Out for Delivery',
   'Completed',
+  'Closed',
   'Cancelled',
 ];
 
@@ -58,6 +82,7 @@ const STATUS_TEXT_STYLES: Record<OrderStatus, string> = {
   Preparing: 'text-[#1D3E6E] border-[#1D3E6E]',
   'Out for Delivery': 'text-[#17594A] border-[#17594A]',
   Completed: 'text-[#17594A] border-[#17594A]',
+  Closed: 'text-[#5A483A] border-[#1E1612]/40',
   Cancelled: 'text-[#B3261E] border-[#B3261E]',
 };
 
@@ -118,6 +143,17 @@ export function AdminDashboard({
   // Shop settings state
   const [shopSettings, setShopSettings] = useState<ShopSettings>(() => loadShopSettings());
   const [settingsSavedNotice, setSettingsSavedNotice] = useState('');
+  const [cloudSyncError, setCloudSyncError] = useState('');
+  const [isSyncingOrders, setIsSyncingOrders] = useState(false);
+
+  const {
+    user: firebaseUser,
+    authReady: firebaseAuthReady,
+    isAdminEmail,
+    authError: firebaseAuthError,
+    signInWithGoogle,
+    signOutUser,
+  } = useFirebase();
 
   // Prevent search engines from indexing this private admin route and load auth mode
   useEffect(() => {
@@ -248,7 +284,7 @@ export function AdminDashboard({
   // Order Metrics
   const totalOrdersCount = orders.length;
   const activeOrdersCount = orders.filter(
-    (o) => o.status !== 'Completed' && o.status !== 'Cancelled'
+    (o) => o.status !== 'Completed' && o.status !== 'Closed' && o.status !== 'Cancelled'
   ).length;
   const recordedRevenue = orders
     .filter((o) => o.status !== 'Cancelled')
@@ -269,21 +305,194 @@ export function AdminDashboard({
     });
   }, [orders, statusFilter, orderSearch]);
 
+  const syncOrdersFromServer = async (token: string) => {
+    setIsSyncingOrders(true);
+    try {
+      const serverOrders = await fetchAdminOrdersFromServer(token);
+      if (serverOrders) {
+        const merged = upsertAdminOrdersCache(serverOrders);
+        setOrders(merged);
+        onStoreChanged();
+      }
+    } finally {
+      setIsSyncingOrders(false);
+    }
+  };
+
+  // Real-time Express Server + SSE sync when unlocked
+  useEffect(() => {
+    if (!authToken) return;
+    let active = true;
+
+    const refresh = async () => {
+      const serverOrders = await fetchAdminOrdersFromServer(authToken);
+      if (!active || !serverOrders) return;
+      const merged = upsertAdminOrdersCache(serverOrders);
+      setOrders(merged);
+      onStoreChanged();
+    };
+
+    void refresh();
+    const unsubscribeStream = subscribeServerSyncStream(() => {
+      void refresh();
+    });
+    const pollInterval = window.setInterval(() => {
+      void refresh();
+    }, 5000);
+
+    const handleLocalUpdate = () => {
+      setOrders(loadAdminOrders());
+      setShopSettings(loadShopSettings());
+    };
+    window.addEventListener(ORDERS_UPDATED_EVENT, handleLocalUpdate);
+    window.addEventListener('storage', handleLocalUpdate);
+
+    return () => {
+      active = false;
+      unsubscribeStream();
+      window.clearInterval(pollInterval);
+      window.removeEventListener(ORDERS_UPDATED_EVENT, handleLocalUpdate);
+      window.removeEventListener('storage', handleLocalUpdate);
+    };
+  }, [authToken]);
+
+  // Real-time Firebase Firestore cloud sync when signed in as verified owner email
+  useEffect(() => {
+    if (!authToken || !firebaseAuthReady || !isAdminEmail || !firebaseUser) return;
+    setCloudSyncError('');
+
+    const unsubOrders = subscribeAdminOrdersFromFirestore(
+      (merged) => {
+        setOrders(merged);
+        onStoreChanged();
+      },
+      () => {
+        setCloudSyncError('Cloud sync paused for this Google account.');
+      }
+    );
+
+    const unsubSettings = subscribeSettingsFromFirestore((nextSettings) => {
+      setShopSettings(nextSettings);
+      onStoreChanged();
+    });
+
+    return () => {
+      unsubOrders();
+      unsubSettings();
+    };
+  }, [authToken, firebaseAuthReady, isAdminEmail, firebaseUser]);
+
   const handleStatusChange = (orderNumber: string, nextStatus: OrderStatus) => {
+    const targetOrder = orders.find((order) => order.orderNumber === orderNumber);
     const updated = orders.map((order) =>
       order.orderNumber === orderNumber ? { ...order, status: nextStatus } : order
     );
     setOrders(updated);
     saveAdminOrders(updated);
+    const isReadyOrDone =
+      nextStatus === 'Completed' ||
+      (targetOrder?.orderType === 'Counter Pickup' && nextStatus === 'Out for Delivery');
+    if (isReadyOrDone) {
+      playLoudOrderAlert();
+      vibrateOrderAlert();
+    }
+    onStoreChanged();
+
+    if (authToken) {
+      void updateOrderStatusOnServer(authToken, orderNumber, nextStatus);
+    }
+    if (isAdminEmail && firebaseUser) {
+      void updateOrderStatusInFirestore(orderNumber, nextStatus).catch(() => {
+        // Order may exist only in local/server queue if placed without customer Google sign-in
+      });
+    }
+  };
+
+  const handleCompleteScannedOrder = (scanned: {
+    orderNumber: string;
+    customerName: string;
+    amount: number;
+    hasMrp: boolean;
+    orderType: 'Home Delivery' | 'Counter Pickup';
+    paymentMode?: 'Cash on Delivery' | 'UPI on Delivery';
+  }) => {
+    const matched = orders.find(
+      (o) => o.orderNumber.toUpperCase() === scanned.orderNumber.toUpperCase()
+    );
+    let updated: StoredOrder[];
+    if (matched) {
+      updated = orders.map((order) =>
+        order.orderNumber.toUpperCase() === scanned.orderNumber.toUpperCase()
+          ? { ...order, status: 'Closed' as OrderStatus }
+          : order
+      );
+      setOrders(updated);
+      saveAdminOrders(updated);
+      onStoreChanged();
+
+      if (authToken) {
+        void updateOrderStatusOnServer(authToken, matched.orderNumber, 'Closed');
+      }
+      if (isAdminEmail && firebaseUser) {
+        void updateOrderStatusInFirestore(matched.orderNumber, 'Closed').catch(() => {});
+      }
+      return;
+    }
+
+    const now = new Date();
+    const closedRecord: StoredOrder = {
+      orderNumber: scanned.orderNumber,
+      customerName: scanned.customerName,
+      phone: 'QR Verified',
+      address:
+        scanned.orderType === 'Counter Pickup'
+          ? 'Counter Pickup — H Pocket, Sarita Vihar'
+          : 'Sarita Vihar, Delhi',
+      paymentMode: scanned.paymentMode ?? 'Cash on Delivery',
+      orderType: scanned.orderType,
+      notes: 'Closed via QR Scanner',
+      items: [
+        {
+          key: `qr-${scanned.orderNumber}`,
+          itemId: 'qr-verified',
+          name: 'QR Verified Order',
+          portion: 'Regular',
+          unitPrice: scanned.amount,
+          quantity: 1,
+        },
+      ],
+      subtotal: scanned.amount,
+      hasMrpItems: scanned.hasMrp,
+      placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+      status: 'Closed',
+    };
+    updated = [closedRecord, ...orders];
+    setOrders(updated);
+    saveAdminOrders(updated);
+    onStoreChanged();
+
+    if (authToken) {
+      void createAdminOrderOnServer(authToken, closedRecord);
+    }
+    if (isAdminEmail && firebaseUser) {
+      void createOrderInFirestore(closedRecord, firebaseUser.uid).catch(() => {});
+    }
   };
 
   const handleDeleteOrder = (orderNumber: string) => {
     const updated = orders.filter((order) => order.orderNumber !== orderNumber);
     setOrders(updated);
     saveAdminOrders(updated);
+    if (authToken) {
+      void deleteOrderOnServer(authToken, orderNumber);
+    }
+    if (isAdminEmail && firebaseUser) {
+      void deleteOrderInFirestore(orderNumber).catch(() => {});
+    }
   };
 
-  const handleCreateCounterOrder = (e: React.FormEvent) => {
+  const handleCreateCounterOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setNewOrderError('');
     if (!newGuestName.trim()) {
@@ -297,7 +506,7 @@ export function AdminDashboard({
     }
 
     const now = new Date();
-    const orderNumber = `ANP-${Math.floor(1000 + Math.random() * 9000)}`;
+    const orderNumber = generateOrderNumber(now);
     const newOrder: StoredOrder = {
       orderNumber,
       customerName: newGuestName.trim(),
@@ -326,9 +535,26 @@ export function AdminDashboard({
       status: 'Preparing',
     };
 
-    const updated = [newOrder, ...orders];
+    let finalOrder = newOrder;
+    if (authToken) {
+      const serverCreated = await createAdminOrderOnServer(authToken, newOrder);
+      if (serverCreated) {
+        finalOrder = serverCreated;
+      }
+    }
+
+    const updated = [
+      finalOrder,
+      ...loadAdminOrders().filter((o) => o.orderNumber !== finalOrder.orderNumber),
+    ];
     setOrders(updated);
     saveAdminOrders(updated);
+    onStoreChanged();
+
+    if (isAdminEmail && firebaseUser) {
+      void createOrderInFirestore(finalOrder, firebaseUser.uid).catch(() => {});
+    }
+
     setNewGuestName('');
     setNewGuestPhone('');
     setIsNewOrderOpen(false);
@@ -481,7 +707,10 @@ export function AdminDashboard({
     setShopSettings(next);
     saveShopSettings(next);
     onStoreChanged();
-    setSettingsSavedNotice('Saved to browser storage');
+    if (authToken) {
+      void saveSettingsToServerAndCloud(authToken, next, isAdminEmail).catch(() => {});
+    }
+    setSettingsSavedNotice('Saved & synced across devices');
     setTimeout(() => setSettingsSavedNotice(''), 2000);
   };
 
@@ -704,6 +933,19 @@ export function AdminDashboard({
 
             <button
               type="button"
+              onClick={() => setActiveTab('scanner')}
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'scanner'
+                  ? 'bg-[#B3261E] text-[#FFFDF7]'
+                  : 'text-[#1E1612] hover:bg-[#FAF3E3]'
+              }`}
+            >
+              <QrCode className="w-4 h-4 shrink-0" />
+              <span>Scan Order QR</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('menu')}
               className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'menu'
@@ -730,13 +972,46 @@ export function AdminDashboard({
           </nav>
         </div>
 
-        <div className="hidden lg:block p-4 border-t border-[#1E1612]/20 space-y-2 text-xs text-[#5A483A]">
+        <div className="hidden lg:block p-4 border-t border-[#1E1612]/20 space-y-2.5 text-xs text-[#5A483A]">
           <p className="font-semibold text-[#1E1612]">
             Store Status: {shopSettings.acceptingOrders ? 'Accepting Orders' : 'Paused'}
           </p>
           <p>
             Unavailable Dishes: <span className="tabular-nums font-semibold">{soldOutCount}</span>
           </p>
+          <div className="pt-2 border-t border-[#1E1612]/15 space-y-2">
+            <p className="font-semibold text-[#1E1612] flex items-center gap-1.5">
+              <Cloud className="w-3.5 h-3.5 text-[#17594A] shrink-0" />
+              <span>Multi-Device Sync: Active</span>
+            </p>
+            {isAdminEmail && firebaseUser ? (
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-[#17594A] font-medium break-all">
+                  Cloud Sync: {firebaseUser.email}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void signOutUser()}
+                  className="text-[11px] font-semibold text-[#B3261E] hover:underline cursor-pointer"
+                >
+                  Disconnect Google Cloud Sync
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void signInWithGoogle()}
+                className="w-full px-2.5 py-1.5 text-[11px] font-semibold border border-[#1E1612]/35 bg-[#FAF3E3] hover:bg-[#F2E5CA] text-[#1E1612] text-left cursor-pointer"
+              >
+                Connect Google Cloud Sync
+              </button>
+            )}
+            {cloudSyncError || firebaseAuthError ? (
+              <p className="text-[11px] text-[#B3261E]">
+                {cloudSyncError || firebaseAuthError}
+              </p>
+            ) : null}
+          </div>
         </div>
       </aside>
 
@@ -750,13 +1025,26 @@ export function AdminDashboard({
             <span className="font-semibold text-[#1E1612]">
               {activeTab === 'orders'
                 ? 'Orders Queue'
-                : activeTab === 'menu'
-                  ? 'Menu & Pricing'
-                  : 'Kitchen Settings'}
+                : activeTab === 'scanner'
+                  ? 'Scan Order QR'
+                  : activeTab === 'menu'
+                    ? 'Menu & Pricing'
+                    : 'Kitchen Settings'}
             </span>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (authToken) void syncOrdersFromServer(authToken);
+              }}
+              disabled={isSyncingOrders}
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] border border-[#1E1612]/40 bg-[#FFFDF7] hover:bg-[#FAF3E3] text-xs font-semibold text-[#1E1612] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingOrders ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{isSyncingOrders ? 'Syncing' : 'Sync Orders'}</span>
+            </button>
             <button
               type="button"
               onClick={handleLockDesk}
@@ -816,12 +1104,16 @@ export function AdminDashboard({
                           : 'bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/25 hover:bg-[#F2E5CA]'
                       }`}
                     >
-                      {status}
+                      {status === 'Closed'
+                        ? 'Order Completed'
+                        : status === 'Out for Delivery'
+                          ? 'Ready / Out for Delivery'
+                          : status}
                     </button>
                   ))}
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                   <div className="relative w-52 sm:w-60">
                     <Search className="w-4 h-4 text-[#5A483A] absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
@@ -833,6 +1125,14 @@ export function AdminDashboard({
                       className="w-full pl-8 pr-3 py-1.5 min-h-[38px] bg-[#FAF3E3] border border-[#1E1612]/30 text-xs text-[#1E1612] focus:outline-none focus:border-[#B3261E]"
                     />
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('scanner')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] border border-[#1E1612] bg-[#FAF3E3] hover:bg-[#F2E5CA] text-[#1E1612] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Scan QR</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setIsNewOrderOpen(true)}
@@ -1033,9 +1333,14 @@ export function AdminDashboard({
                                 }
                                 className={`px-2.5 py-1.5 text-xs font-semibold bg-[#FFFDF7] border ${STATUS_TEXT_STYLES[currentStatus]} cursor-pointer`}
                               >
-                                {ORDER_STATUSES.map((s) => (
+                                {(order.orderType === 'Counter Pickup'
+                                  ? ORDER_STATUSES.filter(
+                                      (s) => s !== 'Completed' || currentStatus === 'Completed'
+                                    )
+                                  : ORDER_STATUSES
+                                ).map((s) => (
                                   <option key={s} value={s}>
-                                    {s}
+                                    {getOrderStatusLabel(s, order.orderType)}
                                   </option>
                                 ))}
                               </select>
@@ -1058,6 +1363,15 @@ export function AdminDashboard({
                 </div>
               )}
             </>
+          ) : null}
+
+          {/* TAB 2: ORDER QR SCANNER */}
+          {activeTab === 'scanner' ? (
+            <AdminQrScanner
+              orders={orders}
+              onCompleteScannedOrder={handleCompleteScannedOrder}
+              autoStartCamera
+            />
           ) : null}
 
           {/* TAB 2: MENU & PRICING */}

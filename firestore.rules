@@ -1,0 +1,169 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerEmail() {
+      return isSignedIn() && request.auth.token.email == 'autoclipping1@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwnerEmail() || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidOrderStatus(status) {
+      return status is string &&
+        status in ['Pending', 'Preparing', 'Out for Delivery', 'Completed', 'Closed', 'Cancelled'];
+    }
+
+    function isValidOrderPayload(data, orderId) {
+      return data.keys().hasAll([
+          'orderNumber',
+          'userId',
+          'customerName',
+          'phone',
+          'address',
+          'paymentMode',
+          'orderType',
+          'items',
+          'subtotal',
+          'hasMrpItems',
+          'placedAt',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderNumber',
+          'userId',
+          'customerName',
+          'phone',
+          'address',
+          'paymentMode',
+          'orderType',
+          'notes',
+          'items',
+          'subtotal',
+          'hasMrpItems',
+          'placedAt',
+          'placedDate',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.orderNumber is string && data.orderNumber.size() >= 3 && data.orderNumber.size() <= 32 &&
+        data.orderNumber == orderId &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 25 &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 300 &&
+        data.paymentMode in ['Cash on Delivery', 'UPI on Delivery'] &&
+        data.orderType in ['Home Delivery', 'Counter Pickup'] &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 40 && data.items[0] is map &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 500000 &&
+        data.hasMrpItems is bool &&
+        data.placedAt is string && data.placedAt.size() >= 1 && data.placedAt.size() <= 40 &&
+        (!('placedDate' in data) || (data.placedDate is string && data.placedDate.size() <= 40)) &&
+        isValidOrderStatus(data.status) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShopSettings(data) {
+      return data.keys().hasAll(['acceptingOrders', 'freeHomeDelivery', 'kitchenNotice', 'updatedAt']) &&
+        data.keys().hasOnly(['acceptingOrders', 'freeHomeDelivery', 'kitchenNotice', 'updatedAt']) &&
+        data.acceptingOrders is bool &&
+        data.freeHomeDelivery is bool &&
+        data.kitchenNotice is string && data.kitchenNotice.size() <= 200 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidDailyCounter(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'lastSeq', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'lastSeq', 'updatedAt']) &&
+        data.dateKey is string && data.dateKey.size() == 10 && data.dateKey == dateKey &&
+        data.lastSeq is number && data.lastSeq >= 1 && data.lastSeq <= 99999 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() || (isSignedIn() && existing().userId == request.auth.uid)
+      );
+
+      allow list: if isOwnerEmail() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isValidId(orderId) &&
+        isSignedIn() &&
+        isValidOrderPayload(incoming(), orderId) &&
+        (isAdmin() || (incoming().userId == request.auth.uid && incoming().status == 'Pending')) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(orderId) &&
+        isAdmin() &&
+        isValidOrderPayload(incoming(), orderId) &&
+        incoming().userId == existing().userId &&
+        incoming().orderNumber == existing().orderNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'store';
+      allow list: if false;
+      allow create, update: if isValidId(settingId) &&
+        settingId == 'store' &&
+        isAdmin() &&
+        isValidShopSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /dailyCounters/{dateKey} {
+      allow get: if isValidId(dateKey) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(dateKey) &&
+        isSignedIn() &&
+        isValidDailyCounter(incoming(), dateKey) &&
+        incoming().lastSeq == 1;
+      allow update: if isValidId(dateKey) &&
+        isSignedIn() &&
+        isValidDailyCounter(incoming(), dateKey) &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().lastSeq == existing().lastSeq + 1 &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}

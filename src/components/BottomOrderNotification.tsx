@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   UtensilsCrossed,
+  Volume2,
   X,
   XCircle,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ interface BottomOrderNotificationProps {
   cartCount: number;
   cartSubtotal: number;
   onOpenBag: () => void;
+  onPlayAlert?: () => void;
 }
 
 function getBannerText(order: StoredOrder): string {
@@ -29,21 +31,27 @@ function getBannerText(order: StoredOrder): string {
   }
   if (status === 'Out for Delivery') {
     return order.orderType === 'Counter Pickup'
-      ? `#${order.orderNumber} · Ready for pickup at H Pocket`
+      ? `#${order.orderNumber} · Ready to Pickup at H Pocket counter`
       : `#${order.orderNumber} · Out for delivery in Sarita Vihar`;
   }
   if (status === 'Completed') {
     return order.orderType === 'Counter Pickup'
-      ? `#${order.orderNumber} · Order picked up`
-      : `#${order.orderNumber} · Order delivered`;
+      ? `#${order.orderNumber} · Ready to Pickup at H Pocket counter`
+      : `#${order.orderNumber} · Order completed & delivered`;
   }
   return `#${order.orderNumber} · Order cancelled`;
 }
 
-function BannerIcon({ status }: { status: OrderStatus }) {
+function BannerIcon({ status, orderType }: { status: OrderStatus; orderType: StoredOrder['orderType'] }) {
   if (status === 'Pending') return <Clock className="w-4 h-4 text-[#8F5108] shrink-0" />;
   if (status === 'Preparing') return <UtensilsCrossed className="w-4 h-4 text-[#1D3E6E] shrink-0" />;
-  if (status === 'Out for Delivery') return <Bike className="w-4 h-4 text-[#17594A] shrink-0" />;
+  if (status === 'Out for Delivery') {
+    return orderType === 'Counter Pickup' ? (
+      <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />
+    ) : (
+      <Bike className="w-4 h-4 text-[#17594A] shrink-0" />
+    );
+  }
   if (status === 'Completed') return <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />;
   return <XCircle className="w-4 h-4 text-[#B3261E] shrink-0" />;
 }
@@ -55,6 +63,7 @@ export function BottomOrderNotification({
   cartCount,
   cartSubtotal,
   onOpenBag,
+  onPlayAlert,
 }: BottomOrderNotificationProps) {
   const showOrderBanner = Boolean(latestOrder && !isDismissed);
 
@@ -97,6 +106,9 @@ export function BottomOrderNotification({
           ? 'text-[#B3261E]'
           : 'text-[#8F5108]';
 
+  const isReadyOrCompleted =
+    status === 'Completed' || (order.orderType === 'Counter Pickup' && status === 'Out for Delivery');
+
   return (
     <div
       role="status"
@@ -110,13 +122,25 @@ export function BottomOrderNotification({
           className="flex items-center gap-2.5 min-w-0 flex-1 hover:underline underline-offset-4"
         >
           <FolkLotusEmblem className="w-6 h-6 shrink-0 hidden sm:block" />
-          <BannerIcon status={status} />
+          <BannerIcon status={status} orderType={order.orderType} />
           <span className={`text-xs sm:text-sm font-semibold truncate tabular-nums ${statusAccentClass}`}>
             {getBannerText(order)}
           </span>
         </a>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isReadyOrCompleted && onPlayAlert ? (
+            <button
+              type="button"
+              onClick={onPlayAlert}
+              aria-label="Play order ready sound"
+              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#17594A] bg-[#17594A] text-[#FFFDF7] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Volume2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Sound</span>
+            </button>
+          ) : null}
+
           {cartCount > 0 ? (
             <button
               type="button"

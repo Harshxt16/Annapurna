@@ -1,8 +1,24 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Minus, Plus, Printer, RotateCcw, Trash2, X, CheckCircle2 } from 'lucide-react';
 import { CartItem } from './MenuCategoryCard';
 import { FolkLotusEmblem } from './MadhubaniMotifs';
-import { appendAdminOrder, recordCustomerOrderId, ShopSettings } from '../utils/adminStore';
+import { OrderQrCode } from './OrderQrCode';
+import {
+  appendAdminOrder,
+  generateOrderNumber,
+  loadCustomerOrderHistory,
+  ORDERS_UPDATED_EVENT,
+  recordCustomerOrderId,
+  ShopSettings,
+  StoredOrder,
+} from '../utils/adminStore';
+import { unlockAudioContext } from '../utils/soundAlert';
+import { useFirebase } from '../contexts/FirebaseContext';
+import {
+  createOrderInFirestore,
+  reserveDailyOrderNumberInFirestore,
+  submitOrderToServer,
+} from '../utils/cloudSync';
 
 const PREVIOUS_ORDERS_STORAGE_KEY = 'annapurna_previous_orders_v1';
 const MAX_SAVED_ORDERS = 3;
@@ -74,6 +90,7 @@ export function OrderDrawer({
   onReorderItems,
   shopSettings,
 }: OrderDrawerProps) {
+  const { user } = useFirebase();
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('H Pocket, Sarita Vihar, Delhi');
@@ -81,9 +98,28 @@ export function OrderDrawer({
   const [paymentMode, setPaymentMode] = useState<'Cash on Delivery' | 'UPI on Delivery'>('Cash on Delivery');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedSlip, setConfirmedSlip] = useState<ConfirmedSlip | null>(null);
   const [previousOrders, setPreviousOrders] = useState<ConfirmedSlip[]>(() => loadPreviousOrders());
   const scrollBodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!confirmedSlip) return;
+    const syncClosedState = () => {
+      const history = loadCustomerOrderHistory();
+      const matched = history.find((o) => o.orderNumber === confirmedSlip.orderNumber);
+      if (matched && (matched.status === 'Closed' || matched.status === 'Cancelled')) {
+        setConfirmedSlip(null);
+        onClose();
+      }
+    };
+    window.addEventListener('storage', syncClosedState);
+    window.addEventListener(ORDERS_UPDATED_EVENT, syncClosedState);
+    return () => {
+      window.removeEventListener('storage', syncClosedState);
+      window.removeEventListener(ORDERS_UPDATED_EVENT, syncClosedState);
+    };
+  }, [confirmedSlip, onClose]);
 
   if (!isOpen) return null;
 
@@ -94,9 +130,11 @@ export function OrderDrawer({
 
   const hasMrpItems = items.some((item) => item.unitPrice === null);
 
-  const handleConfirmOrder = (e: React.FormEvent) => {
+  const handleConfirmOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setFormError('');
+    unlockAudioContext();
 
     if (!shopSettings.acceptingOrders) {
       setFormError('Kitchen is currently paused for new online orders. Please check back shortly.');
@@ -117,30 +155,74 @@ export function OrderDrawer({
       return;
     }
 
-    const randomCode = Math.floor(1000 + Math.random() * 9000);
-    const now = new Date();
-    const slip: ConfirmedSlip = {
-      orderNumber: `ANP-${randomCode}`,
-      customerName: customerName.trim(),
-      phone: phone.trim(),
-      address: orderType === 'Counter Pickup' ? 'Counter Pickup — H Pocket, Sarita Vihar' : address.trim(),
-      paymentMode,
-      orderType,
-      notes: notes.trim(),
-      items: items.map((item) => ({ ...item })),
-      subtotal,
-      hasMrpItems,
-      placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-      placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
-    };
+    setIsSubmitting(true);
+    try {
+      const now = new Date();
+      const draftOrder: StoredOrder = {
+        orderNumber: generateOrderNumber(now),
+        customerName: customerName.trim(),
+        phone: phone.trim(),
+        address:
+          orderType === 'Counter Pickup'
+            ? 'Counter Pickup — H Pocket, Sarita Vihar'
+            : address.trim(),
+        paymentMode,
+        orderType,
+        notes: notes.trim(),
+        items: items.map((item) => ({ ...item })),
+        subtotal,
+        hasMrpItems,
+        placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+        placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+        status: 'Pending',
+      };
 
-    const updatedHistory = [slip, ...previousOrders].slice(0, MAX_SAVED_ORDERS);
-    setPreviousOrders(updatedHistory);
-    savePreviousOrders(updatedHistory);
-    appendAdminOrder({ ...slip, status: 'Pending' });
-    recordCustomerOrderId(slip.orderNumber);
-    setConfirmedSlip(slip);
-    onClearCart();
+      let finalOrder = draftOrder;
+      const serverOrder = await submitOrderToServer(draftOrder);
+      if (serverOrder) {
+        finalOrder = serverOrder;
+      } else if (user?.emailVerified) {
+        try {
+          const cloudOrderNum = await reserveDailyOrderNumberInFirestore(now);
+          finalOrder = { ...draftOrder, orderNumber: cloudOrderNum };
+        } catch {
+          // Keep local sequence if Firestore counter is unreachable
+        }
+      }
+
+      if (user?.emailVerified) {
+        try {
+          await createOrderInFirestore(finalOrder, user.uid);
+        } catch {
+          // Order already recorded on server/local cache
+        }
+      }
+
+      const slip: ConfirmedSlip = {
+        orderNumber: finalOrder.orderNumber,
+        customerName: finalOrder.customerName,
+        phone: finalOrder.phone,
+        address: finalOrder.address,
+        paymentMode: finalOrder.paymentMode,
+        orderType: finalOrder.orderType,
+        notes: finalOrder.notes,
+        items: finalOrder.items,
+        subtotal: finalOrder.subtotal,
+        hasMrpItems: finalOrder.hasMrpItems,
+        placedAt: finalOrder.placedAt,
+        placedDate: finalOrder.placedDate,
+      };
+
+      const updatedHistory = [slip, ...previousOrders].slice(0, MAX_SAVED_ORDERS);
+      setPreviousOrders(updatedHistory);
+      savePreviousOrders(updatedHistory);
+      appendAdminOrder({ ...finalOrder, status: finalOrder.status ?? 'Pending' });
+      recordCustomerOrderId(slip.orderNumber);
+      setConfirmedSlip(slip);
+      onClearCart();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleNewOrder = () => {
@@ -277,6 +359,8 @@ export function OrderDrawer({
                   Kitchen Note: {confirmedSlip.notes}
                 </p>
               ) : null}
+
+              <OrderQrCode order={confirmedSlip} />
 
               <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
                 <button
@@ -497,10 +581,12 @@ export function OrderDrawer({
 
                 <button
                   type="submit"
-                  className="w-full py-3 px-4 bg-[#B3261E] hover:bg-[#931E17] text-[#FFFDF7] font-semibold text-sm transition-colors cursor-pointer"
+                  disabled={isSubmitting}
+                  className="w-full py-3 px-4 bg-[#B3261E] hover:bg-[#931E17] disabled:opacity-60 text-[#FFFDF7] font-semibold text-sm transition-colors cursor-pointer"
                 >
-                  Confirm Kitchen Order — ₹{subtotal}
-                  {hasMrpItems ? ' + MRP' : ''}
+                  {isSubmitting
+                    ? 'Sending Order to Kitchen...'
+                    : `Confirm Kitchen Order — ₹${subtotal}${hasMrpItems ? ' + MRP' : ''}`}
                 </button>
               </form>
             </>

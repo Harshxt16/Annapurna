@@ -6,6 +6,7 @@ export type OrderStatus =
   | 'Preparing'
   | 'Out for Delivery'
   | 'Completed'
+  | 'Closed'
   | 'Cancelled';
 
 export interface StoredOrder {
@@ -22,6 +23,17 @@ export interface StoredOrder {
   placedAt: string;
   placedDate?: string;
   status?: OrderStatus;
+}
+
+export function getOrderStatusLabel(
+  status: OrderStatus,
+  orderType: StoredOrder['orderType']
+): string {
+  if (status === 'Closed') return 'Order Completed';
+  if (orderType === 'Counter Pickup') {
+    if (status === 'Out for Delivery' || status === 'Completed') return 'Ready to Pickup';
+  }
+  return status;
 }
 
 export interface ManagedMenuItem extends MenuItem {
@@ -61,9 +73,63 @@ export interface ShopSettings {
 
 const ADMIN_ORDERS_KEY = 'annapurna_admin_orders_v1';
 const CUSTOMER_ORDER_IDS_KEY = 'annapurna_customer_order_ids_v1';
+const DAILY_ORDER_SEQ_KEY = 'annapurna_daily_order_seq_v1';
 const MENU_STATE_KEY = 'annapurna_menu_state_v1';
 const SHOP_SETTINGS_KEY = 'annapurna_shop_settings_v1';
 export const ORDERS_UPDATED_EVENT = 'annapurna-orders-updated';
+
+export function generateOrderNumber(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const dateKey = `${year}-${month}-${day}`;
+  const todayDisplayDate = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  const prefix = `ANP${day}`;
+  const seqPattern = new RegExp(`^ANP${day}(\\d+)$`, 'i');
+
+  let maxSeq = 0;
+
+  if (typeof window !== 'undefined') {
+    try {
+      const rawSeq = window.localStorage.getItem(DAILY_ORDER_SEQ_KEY);
+      if (rawSeq) {
+        const parsed = JSON.parse(rawSeq) as { dateKey?: string; seq?: number };
+        if (parsed?.dateKey === dateKey && typeof parsed.seq === 'number' && parsed.seq > maxSeq) {
+          maxSeq = parsed.seq;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const adminOrders = loadAdminOrders();
+    for (const order of adminOrders) {
+      if (order.placedDate && order.placedDate !== todayDisplayDate) continue;
+      const match = seqPattern.exec(order.orderNumber.trim());
+      if (match) {
+        const num = Number(match[1]);
+        if (Number.isFinite(num) && num > maxSeq) {
+          maxSeq = num;
+        }
+      }
+    }
+  }
+
+  const nextSeq = maxSeq + 1;
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        DAILY_ORDER_SEQ_KEY,
+        JSON.stringify({ dateKey, seq: nextSeq })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  return `${prefix}${String(nextSeq).padStart(2, '0')}`;
+}
 
 export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   acceptingOrders: true,
@@ -211,6 +277,50 @@ export function appendAdminOrder(order: StoredOrder): StoredOrder[] {
   ].slice(0, 100);
   saveAdminOrders(next);
   return next;
+}
+
+export function upsertAdminOrdersCache(incoming: StoredOrder[]): StoredOrder[] {
+  const current = loadAdminOrders();
+  const byNum = new Map<string, StoredOrder>();
+  for (const order of incoming) {
+    byNum.set(order.orderNumber, order);
+  }
+  for (const order of current) {
+    if (!byNum.has(order.orderNumber)) {
+      byNum.set(order.orderNumber, order);
+    }
+  }
+  const merged = Array.from(byNum.values()).slice(0, 100);
+  if (JSON.stringify(merged) === JSON.stringify(current)) {
+    return current;
+  }
+  saveAdminOrders(merged);
+  return merged;
+}
+
+export function getCustomerOrderIds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const rawIds = window.localStorage.getItem(CUSTOMER_ORDER_IDS_KEY);
+    const parsedIds = rawIds ? JSON.parse(rawIds) : [];
+    const ids = new Set<string>(
+      Array.isArray(parsedIds)
+        ? parsedIds.filter((id): id is string => typeof id === 'string')
+        : []
+    );
+    const rawPrev = window.localStorage.getItem('annapurna_previous_orders_v1');
+    const parsedPrev = rawPrev ? JSON.parse(rawPrev) : [];
+    if (Array.isArray(parsedPrev)) {
+      for (const prev of parsedPrev) {
+        if (prev && typeof prev.orderNumber === 'string') {
+          ids.add(prev.orderNumber);
+        }
+      }
+    }
+    return Array.from(ids);
+  } catch {
+    return [];
+  }
 }
 
 export function recordCustomerOrderId(orderNumber: string): void {

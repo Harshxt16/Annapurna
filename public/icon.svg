@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" fill="#FAF3E3" />
+  <rect x="20" y="20" width="472" height="472" fill="#FFFDF7" stroke="#1E1612" stroke-width="14" />
+  <rect x="38" y="38" width="436" height="436" fill="none" stroke="#B3261E" stroke-width="8" />
+  <!-- Scalloped Mithila Lotus Crest -->
+  <path
+    d="M256 68 L296 112 L356 100 L368 160 L424 190 L400 248 L424 306 L368 336 L356 396 L296 384 L256 428 L216 384 L156 396 L144 336 L88 306 L112 248 L88 190 L144 160 L156 100 L216 112 Z"
+    fill="#F2E5CA"
+    stroke="#1E1612"
+    stroke-width="12"
+    stroke-linejoin="round"
+  />
+  <!-- Center Lotus Petals -->
+  <path
+    d="M256 126 C214 188, 214 246, 256 302 C298 246, 298 188, 256 126 Z"
+    fill="#B3261E"
+    stroke="#1E1612"
+    stroke-width="10"
+  />
+  <path
+    d="M256 302 C194 274, 162 224, 146 176 C194 184, 226 224, 256 302 Z"
+    fill="#D48817"
+    stroke="#1E1612"
+    stroke-width="10"
+  />
+  <path
+    d="M256 302 C318 274, 350 224, 366 176 C318 184, 286 224, 256 302 Z"
+    fill="#D48817"
+    stroke="#1E1612"
+    stroke-width="10"
+  />
+  <path
+    d="M172 324 L340 324 L310 364 L202 364 Z"
+    fill="#17594A"
+    stroke="#1E1612"
+    stroke-width="10"
+    stroke-linejoin="round"
+  />
+</svg>

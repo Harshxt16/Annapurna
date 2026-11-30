@@ -1,0 +1,113 @@
+{
+  "entities": {
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Single dish line item within a restaurant order.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 120 },
+        "itemId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "maxLength": 140 },
+        "portion": { "type": "string", "enum": ["Half", "Full", "Regular"] },
+        "unitPrice": { "type": "number" },
+        "priceNote": { "type": "string", "maxLength": 80 },
+        "quantity": { "type": "number" }
+      },
+      "required": ["key", "itemId", "name", "portion", "quantity"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer or counter food order at Annapurna Restaurant.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 25 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "paymentMode": { "type": "string", "enum": ["Cash on Delivery", "UPI on Delivery"] },
+        "orderType": { "type": "string", "enum": ["Home Delivery", "Counter Pickup"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "items": { "type": "array", "description": "Bounded array of ordered items (max 40)." },
+        "subtotal": { "type": "number" },
+        "hasMrpItems": { "type": "boolean" },
+        "placedAt": { "type": "string", "maxLength": 40 },
+        "placedDate": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending", "Preparing", "Out for Delivery", "Completed", "Closed", "Cancelled"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderNumber",
+        "userId",
+        "customerName",
+        "phone",
+        "address",
+        "paymentMode",
+        "orderType",
+        "items",
+        "subtotal",
+        "hasMrpItems",
+        "placedAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShopSettings": {
+      "title": "ShopSettings",
+      "description": "Publicly readable kitchen open status and delivery configuration.",
+      "type": "object",
+      "properties": {
+        "acceptingOrders": { "type": "boolean" },
+        "freeHomeDelivery": { "type": "boolean" },
+        "kitchenNotice": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["acceptingOrders", "freeHomeDelivery", "kitchenNotice", "updatedAt"]
+    },
+    "DailyCounter": {
+      "title": "DailyCounter",
+      "description": "Atomic daily sequence counter for ANP<DD><NN> order numbers.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 20, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "lastSeq": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "lastSeq", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Registered Owner Desk administrator record.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Orders placed across customer phones and synced in real time to the Owner Desk."
+    },
+    "/settings/{settingId}": {
+      "schema": "ShopSettings",
+      "description": "Kitchen status and notice settings (single document 'store')."
+    },
+    "/dailyCounters/{dateKey}": {
+      "schema": "DailyCounter",
+      "description": "Per-day order sequence numbers."
+    },
+    "/admins/{userId}": {
+      "schema": "AdminUser",
+      "description": "Authorized Owner Desk admin UIDs."
+    }
+  }
+}

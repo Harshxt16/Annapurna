@@ -14,6 +14,7 @@ import {
   MadhubaniCorner,
   MadhubaniMiniRibbon,
 } from './MadhubaniMotifs';
+import { OrderQrCode } from './OrderQrCode';
 
 interface OrderHistorySectionProps {
   orders: StoredOrder[];
@@ -32,11 +33,16 @@ function getStatusMessage(status: OrderStatus, orderType: StoredOrder['orderType
   if (status === 'Preparing') return 'Cooking fresh in kitchen';
   if (status === 'Out for Delivery') {
     return orderType === 'Counter Pickup'
-      ? 'Ready for counter pickup at H Pocket'
+      ? 'Ready to Pickup at H Pocket Counter'
       : 'Out for delivery in Sarita Vihar';
   }
   if (status === 'Completed') {
-    return orderType === 'Counter Pickup' ? 'Picked up from counter' : 'Delivered';
+    return orderType === 'Counter Pickup'
+      ? 'Ready to Pickup at H Pocket Counter'
+      : 'Delivered';
+  }
+  if (status === 'Closed') {
+    return 'Order Completed · Closed';
   }
   return 'Order cancelled';
 }
@@ -45,7 +51,9 @@ function StatusIcon({ status }: { status: OrderStatus }) {
   if (status === 'Pending') return <Clock className="w-4 h-4 text-[#8F5108] shrink-0" />;
   if (status === 'Preparing') return <UtensilsCrossed className="w-4 h-4 text-[#1D3E6E] shrink-0" />;
   if (status === 'Out for Delivery') return <Bike className="w-4 h-4 text-[#17594A] shrink-0" />;
-  if (status === 'Completed') return <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />;
+  if (status === 'Completed' || status === 'Closed') {
+    return <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />;
+  }
   return <XCircle className="w-4 h-4 text-[#B3261E] shrink-0" />;
 }
 
@@ -134,10 +142,15 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
 
                   {/* Items line */}
                   <p className="text-sm text-[#1E1612] leading-relaxed">
-                    {order.items
+                    {(Array.isArray(order.items) ? order.items : [])
                       .map((item) => `${item.quantity} × ${item.name} (${item.portion})`)
                       .join(', ')}
                   </p>
+
+                  {/* Scannable Order QR (active orders only) */}
+                  {status !== 'Closed' && status !== 'Cancelled' ? (
+                    <OrderQrCode order={order} compact />
+                  ) : null}
 
                   {/* Frosted Glass Kitchen Progress Strip */}
                   <div className="bg-[#FAF3E3]/70 backdrop-blur-sm border border-[#1E1612]/20 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -145,17 +158,22 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
                       Status: {getStatusMessage(status, order.orderType)}
                     </span>
 
-                    {status !== 'Cancelled' ? (
+                    {status !== 'Cancelled' && status !== 'Closed' ? (
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        {PROGRESS_STEPS.map((step, idx) => {
+                        {(order.orderType === 'Counter Pickup'
+                          ? PROGRESS_STEPS.filter((s) => s.status !== 'Completed')
+                          : PROGRESS_STEPS
+                        ).map((step, idx) => {
                           const stepLabel =
                             step.status === 'Out for Delivery' && order.orderType === 'Counter Pickup'
-                              ? 'Ready'
-                              : step.status === 'Completed' && order.orderType === 'Counter Pickup'
-                                ? 'Picked Up'
-                                : step.label;
-                          const isDoneOrCurrent = currentStepIdx >= idx;
-                          const isCurrent = currentStepIdx === idx;
+                              ? 'Ready to Pickup'
+                              : step.label;
+                          const effectiveIdx =
+                            order.orderType === 'Counter Pickup' && status === 'Completed'
+                              ? 2
+                              : currentStepIdx;
+                          const isDoneOrCurrent = effectiveIdx >= idx;
+                          const isCurrent = effectiveIdx === idx;
                           return (
                             <React.Fragment key={step.status}>
                               {idx > 0 ? (

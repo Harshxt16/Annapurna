@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Search, ShoppingBag, X } from 'lucide-react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Search, ShoppingBag, X } from 'lucide-react';
 import { RESTAURANT_INFO } from './data/menuData';
 import {
   FolkLotusEmblem,
@@ -11,19 +11,32 @@ import { CartItem, MenuCategoryCard, PortionType } from './components/MenuCatego
 import { OrderDrawer } from './components/OrderDrawer';
 import { ResilientFoodImage } from './components/ResilientFoodImage';
 import { DesktopBlockedNotice } from './components/DesktopBlockedNotice';
-import { AdminDashboard } from './components/AdminDashboard';
 import { OrderHistorySection } from './components/OrderHistorySection';
 import { BottomOrderNotification } from './components/BottomOrderNotification';
+import { StartupAppPrompt } from './components/StartupAppPrompt';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import {
+  getCustomerOrderIds,
   getEffectiveMenuCategories,
   loadCustomerOrderHistory,
   loadShopSettings,
   ManagedMenuCategory,
   ManagedMenuItem,
   ORDERS_UPDATED_EVENT,
+  recordCustomerOrderId,
   ShopSettings,
   StoredOrder,
+  upsertAdminOrdersCache,
 } from './utils/adminStore';
+import { notifyOrderReadyAlert, unlockAudioContext } from './utils/soundAlert';
+import { useFirebase } from './contexts/FirebaseContext';
+import {
+  fetchCustomerOrdersFromServer,
+  fetchSettingsFromServer,
+  subscribeCustomerOrdersFromFirestore,
+  subscribeServerSyncStream,
+  subscribeSettingsFromFirestore,
+} from './utils/cloudSync';
 
 import HERO_THALI_IMG from './assets/images/annapurna_hero_thali_1795937470542.jpg';
 import CHAAP_PLATTER_IMG from './assets/images/soya_chaap_platter_1795937471751.jpg';
@@ -61,8 +74,23 @@ function isDesktopOrLaptopDevice(): boolean {
   return hasFinePointer && window.innerWidth >= 768;
 }
 
+const LazyAdminDashboard = React.lazy(() =>
+  import('./components/AdminDashboard').then((mod) => ({
+    default: mod.AdminDashboard,
+  }))
+);
+
+function isRunningAsInstalledApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    (window.matchMedia?.('(display-mode: standalone)').matches ?? false) ||
+    (window.navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
+
 function isNoEntryAreaUrl(): boolean {
   if (typeof window === 'undefined') return false;
+  if (isRunningAsInstalledApp()) return false;
   const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
   const cleanHash = window.location.hash.replace(/\/+$/, '').toLowerCase();
   const searchParams = new URLSearchParams(window.location.search);
@@ -75,11 +103,30 @@ function isNoEntryAreaUrl(): boolean {
   );
 }
 
+const STARTUP_PROMPT_SEEN_KEY = 'annapurna_startup_prompt_v1';
+
+function isOrderReadyOrCompleted(order: StoredOrder): boolean {
+  const status = order.status ?? 'Pending';
+  return (
+    status === 'Completed' ||
+    (order.orderType === 'Counter Pickup' && status === 'Out for Delivery')
+  );
+}
+
 export default function App() {
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isNoEntryAreaUrl());
   const [isDesktopBlocked, setIsDesktopBlocked] = useState<boolean>(() =>
     isDesktopOrLaptopDevice()
   );
+  const { isInstallable, isInstalled, isIOS, install: installPwa } = usePWAInstall();
+  const [isStartupPromptOpen, setIsStartupPromptOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(STARTUP_PROMPT_SEEN_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
   const [menuCategories, setMenuCategories] = useState<ManagedMenuCategory[]>(() =>
     getEffectiveMenuCategories()
   );
@@ -93,11 +140,55 @@ export default function App() {
   const [cart, setCart] = useState<Record<string, CartItem>>({});
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
 
+  const prevOrderReadyRef = useRef<Record<string, boolean>>({});
+  const hasSeededStatusRef = useRef(false);
+  const { user: firebaseUser, authReady: firebaseAuthReady } = useFirebase();
+
   const refreshStoreData = () => {
     setMenuCategories(getEffectiveMenuCategories());
     setShopSettings(loadShopSettings());
     setOrderHistory(loadCustomerOrderHistory());
   };
+
+  const handleCloseStartupPrompt = () => {
+    setIsStartupPromptOpen(false);
+    try {
+      window.localStorage.setItem(STARTUP_PROMPT_SEEN_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  useEffect(() => {
+    if (!hasSeededStatusRef.current) {
+      const initial: Record<string, boolean> = {};
+      for (const ord of orderHistory) {
+        initial[ord.orderNumber] = isOrderReadyOrCompleted(ord);
+      }
+      prevOrderReadyRef.current = initial;
+      hasSeededStatusRef.current = true;
+      return;
+    }
+
+    let triggeredOrder: StoredOrder | null = null;
+    const nextMap: Record<string, boolean> = {};
+    for (const ord of orderHistory) {
+      const isReady = isOrderReadyOrCompleted(ord);
+      const prevReady = prevOrderReadyRef.current[ord.orderNumber];
+      if (isReady && prevReady === false) {
+        triggeredOrder = ord;
+      }
+      nextMap[ord.orderNumber] = isReady;
+    }
+    prevOrderReadyRef.current = nextMap;
+
+    if (triggeredOrder) {
+      notifyOrderReadyAlert(
+        triggeredOrder.orderNumber,
+        triggeredOrder.orderType === 'Counter Pickup'
+      );
+    }
+  }, [orderHistory]);
 
   useEffect(() => {
     const canonicalUrl = window.location.origin + window.location.pathname;
@@ -113,19 +204,50 @@ export default function App() {
     }
     ogUrl.content = canonicalUrl;
 
+    const handleUnlockAudio = () => {
+      unlockAudioContext();
+    };
     const syncDeviceCheck = () => {
       setIsDesktopBlocked(isDesktopOrLaptopDevice());
     };
     const syncRoute = () => {
+      if (isRunningAsInstalledApp()) {
+        const nextUrl = new URL(window.location.href);
+        if (
+          /\/noentryarea\/?$/i.test(nextUrl.pathname) ||
+          nextUrl.searchParams.has('noentryarea') ||
+          nextUrl.hash.toLowerCase().includes('noentryarea')
+        ) {
+          nextUrl.searchParams.delete('noentryarea');
+          if (nextUrl.hash.toLowerCase().includes('noentryarea')) {
+            nextUrl.hash = '';
+          }
+          if (/\/noentryarea\/?$/i.test(nextUrl.pathname)) {
+            nextUrl.pathname = nextUrl.pathname.replace(/\/noentryarea\/?$/i, '/') || '/';
+          }
+          window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
+        }
+        setIsAdminRoute(false);
+        refreshStoreData();
+        return;
+      }
       setIsAdminRoute(isNoEntryAreaUrl());
       refreshStoreData();
     };
+    syncRoute();
+    const standaloneMedia = window.matchMedia?.('(display-mode: standalone)');
+    standaloneMedia?.addEventListener?.('change', syncRoute);
+    window.addEventListener('pointerdown', handleUnlockAudio, { passive: true });
+    window.addEventListener('keydown', handleUnlockAudio, { passive: true });
     window.addEventListener('resize', syncDeviceCheck);
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('hashchange', syncRoute);
     window.addEventListener('storage', refreshStoreData);
     window.addEventListener(ORDERS_UPDATED_EVENT, refreshStoreData);
     return () => {
+      standaloneMedia?.removeEventListener?.('change', syncRoute);
+      window.removeEventListener('pointerdown', handleUnlockAudio);
+      window.removeEventListener('keydown', handleUnlockAudio);
       window.removeEventListener('resize', syncDeviceCheck);
       window.removeEventListener('popstate', syncRoute);
       window.removeEventListener('hashchange', syncRoute);
@@ -133,6 +255,73 @@ export default function App() {
       window.removeEventListener(ORDERS_UPDATED_EVENT, refreshStoreData);
     };
   }, []);
+
+  // Live cross-device order status & store settings sync via Express SSE + batch polling
+  useEffect(() => {
+    if (isAdminRoute) return;
+    let active = true;
+
+    const syncFromServer = async () => {
+      const latestSettings = await fetchSettingsFromServer();
+      if (active && latestSettings) {
+        setShopSettings(latestSettings);
+      }
+      const ids = getCustomerOrderIds();
+      if (ids.length === 0) return;
+      const serverOrders = await fetchCustomerOrdersFromServer(ids);
+      if (!active || !serverOrders) return;
+      upsertAdminOrdersCache(serverOrders);
+      setOrderHistory(loadCustomerOrderHistory());
+    };
+
+    void syncFromServer();
+    const unsubscribeStream = subscribeServerSyncStream(() => {
+      void syncFromServer();
+    });
+    const pollTimer = window.setInterval(() => {
+      void syncFromServer();
+    }, 6000);
+
+    return () => {
+      active = false;
+      unsubscribeStream();
+      window.clearInterval(pollTimer);
+    };
+  }, [isAdminRoute]);
+
+  // Real-time Firestore cloud sync for signed-in verified customers + public store settings
+  useEffect(() => {
+    if (isAdminRoute) return;
+    const unsubSettings = subscribeSettingsFromFirestore(
+      (nextSettings) => {
+        setShopSettings(nextSettings);
+      },
+      () => {
+        // Ignore transient offline/settings listener errors
+      }
+    );
+
+    let unsubCustomerOrders: (() => void) | null = null;
+    if (firebaseAuthReady && firebaseUser?.emailVerified) {
+      unsubCustomerOrders = subscribeCustomerOrdersFromFirestore(
+        firebaseUser.uid,
+        (cloudOrders) => {
+          for (const ord of cloudOrders) {
+            recordCustomerOrderId(ord.orderNumber);
+          }
+          setOrderHistory(loadCustomerOrderHistory());
+        },
+        () => {
+          // Ignore transient permission/offline listener errors
+        }
+      );
+    }
+
+    return () => {
+      unsubSettings();
+      if (unsubCustomerOrders) unsubCustomerOrders();
+    };
+  }, [isAdminRoute, firebaseAuthReady, firebaseUser]);
 
   const handleExitAdmin = () => {
     if (typeof window !== 'undefined') {
@@ -242,18 +431,33 @@ export default function App() {
       .filter((cat) => cat.items.length > 0);
   }, [menuCategories, selectedCategory, searchQuery]);
 
+  const activeNotificationOrder = useMemo(() => {
+    const latest = orderHistory[0];
+    if (!latest) return null;
+    if (latest.status === 'Closed' || latest.status === 'Cancelled') return null;
+    return latest;
+  }, [orderHistory]);
+
   const thaliItem = menuCategories[0]?.items[0];
   const malaiChaapItem = menuCategories[3]?.items[0];
   const afghaniChaapItem = menuCategories[3]?.items[4];
   const hakaNoodlesItem = menuCategories[5]?.items[4];
   const paneerChilliItem = menuCategories[6]?.items[5];
 
-  if (isAdminRoute) {
+  if (isAdminRoute && !isInstalled && !isRunningAsInstalledApp()) {
     return (
-      <AdminDashboard
-        onExitToCustomerView={handleExitAdmin}
-        onStoreChanged={refreshStoreData}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[#FAF3E3] text-[#1E1612] text-sm font-semibold">
+            Loading Owner Desk...
+          </div>
+        }
+      >
+        <LazyAdminDashboard
+          onExitToCustomerView={handleExitAdmin}
+          onStoreChanged={refreshStoreData}
+        />
+      </Suspense>
     );
   }
 
@@ -642,9 +846,9 @@ export default function App() {
       <footer
         id="delivery"
         className={`mt-14 bg-[#FFFDF7] border-t-2 border-[#1E1612] ${
-          (orderHistory[0] &&
+          (activeNotificationOrder &&
             dismissedOrderKey !==
-              `${orderHistory[0].orderNumber}::${orderHistory[0].status ?? 'Pending'}`) ||
+              `${activeNotificationOrder.orderNumber}::${activeNotificationOrder.status ?? 'Pending'}`) ||
           totalCount > 0
             ? 'pb-12'
             : ''
@@ -700,6 +904,17 @@ export default function App() {
                   ? `Review Order Bag (${totalCount} · ₹${totalSubtotal})`
                   : 'Open Order Bag'}
               </button>
+
+              {!isInstalled ? (
+                <button
+                  type="button"
+                  onClick={() => setIsStartupPromptOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] border border-[#1E1612] bg-[#FAF3E3] hover:bg-[#F2E5CA] text-[#1E1612] text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>Download App &amp; Alerts</span>
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -736,23 +951,31 @@ export default function App() {
       {/* Bottom Live Order Status Notification Bar */}
       {!isDrawerOpen ? (
         <BottomOrderNotification
-          latestOrder={orderHistory[0] ?? null}
+          latestOrder={activeNotificationOrder}
           isDismissed={
-            orderHistory[0]
+            activeNotificationOrder
               ? dismissedOrderKey ===
-                `${orderHistory[0].orderNumber}::${orderHistory[0].status ?? 'Pending'}`
+                `${activeNotificationOrder.orderNumber}::${activeNotificationOrder.status ?? 'Pending'}`
               : false
           }
           onDismiss={() => {
-            if (orderHistory[0]) {
+            if (activeNotificationOrder) {
               setDismissedOrderKey(
-                `${orderHistory[0].orderNumber}::${orderHistory[0].status ?? 'Pending'}`
+                `${activeNotificationOrder.orderNumber}::${activeNotificationOrder.status ?? 'Pending'}`
               );
             }
           }}
           cartCount={totalCount}
           cartSubtotal={totalSubtotal}
           onOpenBag={() => setIsDrawerOpen(true)}
+          onPlayAlert={() => {
+            if (activeNotificationOrder) {
+              notifyOrderReadyAlert(
+                activeNotificationOrder.orderNumber,
+                activeNotificationOrder.orderType === 'Counter Pickup'
+              );
+            }
+          }}
         />
       ) : null}
 
@@ -765,6 +988,16 @@ export default function App() {
         onClearCart={handleClearCart}
         onReorderItems={handleReorderItems}
         shopSettings={shopSettings}
+      />
+
+      {/* Automatic Startup App Download & Permissions Dialog */}
+      <StartupAppPrompt
+        isOpen={isStartupPromptOpen}
+        onClose={handleCloseStartupPrompt}
+        isInstallable={isInstallable}
+        isInstalled={isInstalled}
+        isIOS={isIOS}
+        onInstallApp={installPwa}
       />
     </div>
   );
