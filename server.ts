@@ -650,6 +650,17 @@ async function startServer() {
     res.json({ settings: serverState.settings });
   });
 
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const slashMatch = /^\/(noentry(?:area)?)\/+$/i.exec(req.path);
+    if (slashMatch) {
+      const qIdx = req.originalUrl.indexOf('?');
+      const query = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+      res.redirect(302, `/${slashMatch[1]}${query}`);
+      return;
+    }
+    next();
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

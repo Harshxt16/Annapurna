@@ -97,9 +97,14 @@ function isNoEntryAreaUrl(): boolean {
   return (
     cleanPath.endsWith('/noentryarea') ||
     cleanPath === 'noentryarea' ||
+    cleanPath.endsWith('/noentry') ||
+    cleanPath === 'noentry' ||
     cleanHash.endsWith('/noentryarea') ||
     cleanHash === '#noentryarea' ||
-    searchParams.has('noentryarea')
+    cleanHash.endsWith('/noentry') ||
+    cleanHash === '#noentry' ||
+    searchParams.has('noentryarea') ||
+    searchParams.has('noentry')
   );
 }
 
@@ -214,16 +219,18 @@ export default function App() {
       if (isRunningAsInstalledApp()) {
         const nextUrl = new URL(window.location.href);
         if (
-          /\/noentryarea\/?$/i.test(nextUrl.pathname) ||
+          /\/noentry(?:area)?\/?$/i.test(nextUrl.pathname) ||
           nextUrl.searchParams.has('noentryarea') ||
-          nextUrl.hash.toLowerCase().includes('noentryarea')
+          nextUrl.searchParams.has('noentry') ||
+          nextUrl.hash.toLowerCase().includes('noentry')
         ) {
           nextUrl.searchParams.delete('noentryarea');
-          if (nextUrl.hash.toLowerCase().includes('noentryarea')) {
+          nextUrl.searchParams.delete('noentry');
+          if (nextUrl.hash.toLowerCase().includes('noentry')) {
             nextUrl.hash = '';
           }
-          if (/\/noentryarea\/?$/i.test(nextUrl.pathname)) {
-            nextUrl.pathname = nextUrl.pathname.replace(/\/noentryarea\/?$/i, '/') || '/';
+          if (/\/noentry(?:area)?\/?$/i.test(nextUrl.pathname)) {
+            nextUrl.pathname = nextUrl.pathname.replace(/\/noentry(?:area)?\/?$/i, '/') || '/';
           }
           window.history.replaceState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
         }
@@ -327,11 +334,12 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const nextUrl = new URL(window.location.href);
       nextUrl.searchParams.delete('noentryarea');
-      if (nextUrl.hash.toLowerCase().includes('noentryarea')) {
+      nextUrl.searchParams.delete('noentry');
+      if (nextUrl.hash.toLowerCase().includes('noentry')) {
         nextUrl.hash = '';
       }
-      if (/\/noentryarea\/?$/i.test(nextUrl.pathname)) {
-        nextUrl.pathname = nextUrl.pathname.replace(/\/noentryarea\/?$/i, '/') || '/';
+      if (/\/noentry(?:area)?\/?$/i.test(nextUrl.pathname)) {
+        nextUrl.pathname = nextUrl.pathname.replace(/\/noentry(?:area)?\/?$/i, '/') || '/';
       }
       window.history.pushState({}, '', nextUrl.pathname + nextUrl.search + nextUrl.hash);
     }
@@ -444,7 +452,7 @@ export default function App() {
   const hakaNoodlesItem = menuCategories[5]?.items[4];
   const paneerChilliItem = menuCategories[6]?.items[5];
 
-  if (isAdminRoute && !isInstalled && !isRunningAsInstalledApp()) {
+  if (isAdminRoute && !isRunningAsInstalledApp()) {
     return (
       <Suspense
         fallback={

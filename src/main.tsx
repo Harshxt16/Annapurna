@@ -5,7 +5,14 @@ import App from './App.tsx';
 import { FirebaseProvider } from './contexts/FirebaseContext.tsx';
 import './index.css';
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+const isAdminEntryUrl =
+  typeof window !== 'undefined' &&
+  (/\/noentry(?:area)?\/?$/i.test(window.location.pathname) ||
+    new URLSearchParams(window.location.search).has('noentryarea') ||
+    new URLSearchParams(window.location.search).has('noentry') ||
+    window.location.hash.toLowerCase().includes('noentry'));
+
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && !isAdminEntryUrl) {
   registerSW({ immediate: true });
 }
 
