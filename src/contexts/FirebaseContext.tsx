@@ -41,6 +41,21 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       const result = await signInWithPopup(auth, googleProvider);
       return result.user;
     } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
+        setAuthError(
+          `Domain "${window.location.hostname}" is not authorized in Firebase Auth. Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains, then try again.`
+        );
+        return null;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Sign-in popup was blocked by your browser. Please allow popups and try again.');
+        return null;
+      }
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Sign-in was cancelled before completing verification.');
+        return null;
+      }
       const message =
         error instanceof Error ? error.message : 'Unable to complete Google sign-in.';
       setAuthError(message);

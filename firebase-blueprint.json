@@ -33,6 +33,9 @@
         "hasMrpItems": { "type": "boolean" },
         "placedAt": { "type": "string", "maxLength": 40 },
         "placedDate": { "type": "string", "maxLength": 40 },
+        "estimatedMinutes": { "type": "number", "description": "Estimated kitchen preparation minutes based on orders ahead in queue." },
+        "readyDeadlineAt": { "type": "number", "description": "Epoch timestamp in ms when the estimated preparation timer finishes." },
+        "queueAheadCount": { "type": "number", "description": "Number of incomplete orders ahead in queue when placed." },
         "status": {
           "type": "string",
           "enum": ["Pending", "Preparing", "Out for Delivery", "Completed", "Closed", "Cancelled"]

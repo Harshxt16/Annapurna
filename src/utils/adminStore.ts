@@ -9,6 +9,8 @@ export type OrderStatus =
   | 'Closed'
   | 'Cancelled';
 
+export const TIMER_EXPIRED_MESSAGE = 'Some gym guy stole your order give us a little time';
+
 export interface StoredOrder {
   orderNumber: string;
   customerName: string;
@@ -22,16 +24,65 @@ export interface StoredOrder {
   hasMrpItems: boolean;
   placedAt: string;
   placedDate?: string;
+  estimatedMinutes?: number;
+  readyDeadlineAt?: number;
+  queueAheadCount?: number;
   status?: OrderStatus;
+}
+
+export function isOrderTimerStopped(order: Pick<StoredOrder, 'status'>): boolean {
+  const status = order.status ?? 'Pending';
+  return (
+    status === 'Out for Delivery' ||
+    status === 'Completed' ||
+    status === 'Closed' ||
+    status === 'Cancelled'
+  );
+}
+
+export function computeQueueEstimate(
+  existingOrders: Pick<StoredOrder, 'status'>[],
+  nowMs: number = Date.now(),
+  totalItemUnits = 1
+): { queueAheadCount: number; estimatedMinutes: number; readyDeadlineAt: number } {
+  const queueAheadCount = existingOrders.filter((o) => !isOrderTimerStopped(o)).length;
+  const extraItemMins = Math.min(8, Math.max(0, totalItemUnits - 1) * 2);
+  const estimatedMinutes = Math.min(60, 10 + queueAheadCount * 5 + extraItemMins);
+  const readyDeadlineAt = nowMs + estimatedMinutes * 60 * 1000;
+  return { queueAheadCount, estimatedMinutes, readyDeadlineAt };
+}
+
+export function formatCountdownRemaining(
+  readyDeadlineAt: number | undefined,
+  nowMs: number = Date.now()
+): { remainingMs: number; formatted: string; isExpired: boolean } {
+  if (typeof readyDeadlineAt !== 'number' || !Number.isFinite(readyDeadlineAt)) {
+    return { remainingMs: 0, formatted: '00:00', isExpired: false };
+  }
+  const remainingMs = readyDeadlineAt - nowMs;
+  if (remainingMs <= 0) {
+    return { remainingMs: 0, formatted: '00:00', isExpired: true };
+  }
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return {
+    remainingMs,
+    formatted: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
+    isExpired: false,
+  };
 }
 
 export function getOrderStatusLabel(
   status: OrderStatus,
   orderType: StoredOrder['orderType']
 ): string {
-  if (status === 'Closed') return 'Order Completed';
-  if (orderType === 'Counter Pickup') {
-    if (status === 'Out for Delivery' || status === 'Completed') return 'Ready to Pickup';
+  if (status === 'Closed') return 'Completed';
+  if (status === 'Out for Delivery' || status === 'Completed') {
+    return orderType === 'Counter Pickup' ? 'Ready to Pickup' : 'Ready';
+  }
+  if (status === 'Pending' || status === 'Preparing') {
+    return 'Preparing';
   }
   return status;
 }

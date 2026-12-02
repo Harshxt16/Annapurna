@@ -1,14 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bike,
   CheckCircle2,
   Clock,
-  UtensilsCrossed,
   Volume2,
   X,
   XCircle,
 } from 'lucide-react';
-import { OrderStatus, StoredOrder } from '../utils/adminStore';
+import {
+  formatCountdownRemaining,
+  isOrderTimerStopped,
+  OrderStatus,
+  StoredOrder,
+  TIMER_EXPIRED_MESSAGE,
+} from '../utils/adminStore';
 import { FolkLotusEmblem, MadhubaniMiniRibbon } from './MadhubaniMotifs';
 
 interface BottomOrderNotificationProps {
@@ -21,30 +26,33 @@ interface BottomOrderNotificationProps {
   onPlayAlert?: () => void;
 }
 
-function getBannerText(order: StoredOrder): string {
+function getBannerText(order: StoredOrder, nowMs: number): string {
   const status: OrderStatus = order.status ?? 'Pending';
-  if (status === 'Pending') {
+  if (status === 'Pending' || status === 'Preparing') {
+    if (order.readyDeadlineAt) {
+      const countdown = formatCountdownRemaining(order.readyDeadlineAt, nowMs);
+      if (countdown.isExpired) {
+        return `#${order.orderNumber} · ${TIMER_EXPIRED_MESSAGE}`;
+      }
+      return `#${order.orderNumber} · Preparing · ${countdown.formatted} left`;
+    }
     return `#${order.orderNumber} · Order sent to kitchen`;
   }
-  if (status === 'Preparing') {
-    return `#${order.orderNumber} · Cooking fresh in kitchen (30-45 mins)`;
-  }
-  if (status === 'Out for Delivery') {
+  if (status === 'Out for Delivery' || status === 'Completed') {
     return order.orderType === 'Counter Pickup'
       ? `#${order.orderNumber} · Ready to Pickup at H Pocket counter`
-      : `#${order.orderNumber} · Out for delivery in Sarita Vihar`;
+      : `#${order.orderNumber} · Ready for delivery`;
   }
-  if (status === 'Completed') {
-    return order.orderType === 'Counter Pickup'
-      ? `#${order.orderNumber} · Ready to Pickup at H Pocket counter`
-      : `#${order.orderNumber} · Order completed & delivered`;
+  if (status === 'Closed') {
+    return `#${order.orderNumber} · Order completed`;
   }
   return `#${order.orderNumber} · Order cancelled`;
 }
 
 function BannerIcon({ status, orderType }: { status: OrderStatus; orderType: StoredOrder['orderType'] }) {
-  if (status === 'Pending') return <Clock className="w-4 h-4 text-[#8F5108] shrink-0" />;
-  if (status === 'Preparing') return <UtensilsCrossed className="w-4 h-4 text-[#1D3E6E] shrink-0" />;
+  if (status === 'Pending' || status === 'Preparing') {
+    return <Clock className="w-4 h-4 text-[#8F5108] shrink-0" />;
+  }
   if (status === 'Out for Delivery') {
     return orderType === 'Counter Pickup' ? (
       <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />
@@ -52,7 +60,9 @@ function BannerIcon({ status, orderType }: { status: OrderStatus; orderType: Sto
       <Bike className="w-4 h-4 text-[#17594A] shrink-0" />
     );
   }
-  if (status === 'Completed') return <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />;
+  if (status === 'Completed' || status === 'Closed') {
+    return <CheckCircle2 className="w-4 h-4 text-[#17594A] shrink-0" />;
+  }
   return <XCircle className="w-4 h-4 text-[#B3261E] shrink-0" />;
 }
 
@@ -65,6 +75,21 @@ export function BottomOrderNotification({
   onOpenBag,
   onPlayAlert,
 }: BottomOrderNotificationProps) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const shouldTick = Boolean(
+    latestOrder &&
+      !isDismissed &&
+      !isOrderTimerStopped(latestOrder) &&
+      typeof latestOrder.readyDeadlineAt === 'number'
+  );
+
+  useEffect(() => {
+    if (!shouldTick) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [shouldTick]);
+
   const showOrderBanner = Boolean(latestOrder && !isDismissed);
 
   if (!showOrderBanner && cartCount === 0) {
@@ -97,17 +122,20 @@ export function BottomOrderNotification({
 
   const order = latestOrder!;
   const status: OrderStatus = order.status ?? 'Pending';
-  const statusAccentClass =
-    status === 'Out for Delivery' || status === 'Completed'
+  const countdown = formatCountdownRemaining(order.readyDeadlineAt, nowMs);
+  const timerStopped = isOrderTimerStopped(order);
+  const isExpired = !timerStopped && Boolean(order.readyDeadlineAt) && countdown.isExpired;
+
+  const statusAccentClass = isExpired
+    ? 'text-[#B3261E]'
+    : status === 'Out for Delivery' || status === 'Completed' || status === 'Closed'
       ? 'text-[#17594A]'
-      : status === 'Preparing'
-        ? 'text-[#1D3E6E]'
-        : status === 'Cancelled'
-          ? 'text-[#B3261E]'
-          : 'text-[#8F5108]';
+      : status === 'Cancelled'
+        ? 'text-[#B3261E]'
+        : 'text-[#8F5108]';
 
   const isReadyOrCompleted =
-    status === 'Completed' || (order.orderType === 'Counter Pickup' && status === 'Out for Delivery');
+    status === 'Completed' || status === 'Out for Delivery';
 
   return (
     <div
@@ -124,7 +152,7 @@ export function BottomOrderNotification({
           <FolkLotusEmblem className="w-6 h-6 shrink-0 hidden sm:block" />
           <BannerIcon status={status} orderType={order.orderType} />
           <span className={`text-xs sm:text-sm font-semibold truncate tabular-nums ${statusAccentClass}`}>
-            {getBannerText(order)}
+            {getBannerText(order, nowMs)}
           </span>
         </a>
 

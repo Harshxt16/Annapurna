@@ -5,12 +5,18 @@ import { FolkLotusEmblem } from './MadhubaniMotifs';
 import { OrderQrCode } from './OrderQrCode';
 import {
   appendAdminOrder,
+  computeQueueEstimate,
+  formatCountdownRemaining,
   generateOrderNumber,
+  isOrderTimerStopped,
+  loadAdminOrders,
   loadCustomerOrderHistory,
   ORDERS_UPDATED_EVENT,
+  OrderStatus,
   recordCustomerOrderId,
   ShopSettings,
   StoredOrder,
+  TIMER_EXPIRED_MESSAGE,
 } from '../utils/adminStore';
 import { unlockAudioContext } from '../utils/soundAlert';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -46,6 +52,9 @@ interface ConfirmedSlip {
   hasMrpItems: boolean;
   placedAt: string;
   placedDate?: string;
+  estimatedMinutes?: number;
+  readyDeadlineAt?: number;
+  queueAheadCount?: number;
 }
 
 function loadPreviousOrders(): ConfirmedSlip[] {
@@ -100,26 +109,43 @@ export function OrderDrawer({
   const [formError, setFormError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedSlip, setConfirmedSlip] = useState<ConfirmedSlip | null>(null);
+  const [slipLiveStatus, setSlipLiveStatus] = useState<OrderStatus>('Pending');
+  const [slipNowMs, setSlipNowMs] = useState<number>(() => Date.now());
   const [previousOrders, setPreviousOrders] = useState<ConfirmedSlip[]>(() => loadPreviousOrders());
   const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!confirmedSlip) return;
-    const syncClosedState = () => {
+    if (!confirmedSlip) {
+      setSlipLiveStatus('Pending');
+      return;
+    }
+    const syncSlipStatus = () => {
       const history = loadCustomerOrderHistory();
       const matched = history.find((o) => o.orderNumber === confirmedSlip.orderNumber);
-      if (matched && (matched.status === 'Closed' || matched.status === 'Cancelled')) {
-        setConfirmedSlip(null);
-        onClose();
+      if (matched) {
+        if (matched.status === 'Closed' || matched.status === 'Cancelled') {
+          setConfirmedSlip(null);
+          onClose();
+          return;
+        }
+        setSlipLiveStatus(matched.status ?? 'Pending');
       }
     };
-    window.addEventListener('storage', syncClosedState);
-    window.addEventListener(ORDERS_UPDATED_EVENT, syncClosedState);
+    syncSlipStatus();
+    window.addEventListener('storage', syncSlipStatus);
+    window.addEventListener(ORDERS_UPDATED_EVENT, syncSlipStatus);
     return () => {
-      window.removeEventListener('storage', syncClosedState);
-      window.removeEventListener(ORDERS_UPDATED_EVENT, syncClosedState);
+      window.removeEventListener('storage', syncSlipStatus);
+      window.removeEventListener(ORDERS_UPDATED_EVENT, syncSlipStatus);
     };
   }, [confirmedSlip, onClose]);
+
+  useEffect(() => {
+    if (!confirmedSlip || isOrderTimerStopped({ status: slipLiveStatus })) return;
+    setSlipNowMs(Date.now());
+    const id = window.setInterval(() => setSlipNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [confirmedSlip, slipLiveStatus]);
 
   if (!isOpen) return null;
 
@@ -158,6 +184,8 @@ export function OrderDrawer({
     setIsSubmitting(true);
     try {
       const now = new Date();
+      const totalUnits = items.reduce((sum, item) => sum + item.quantity, 0);
+      const localEstimate = computeQueueEstimate(loadAdminOrders(), now.getTime(), totalUnits);
       const draftOrder: StoredOrder = {
         orderNumber: generateOrderNumber(now),
         customerName: customerName.trim(),
@@ -174,6 +202,9 @@ export function OrderDrawer({
         hasMrpItems,
         placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
         placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
+        estimatedMinutes: localEstimate.estimatedMinutes,
+        readyDeadlineAt: localEstimate.readyDeadlineAt,
+        queueAheadCount: localEstimate.queueAheadCount,
         status: 'Pending',
       };
 
@@ -211,6 +242,9 @@ export function OrderDrawer({
         hasMrpItems: finalOrder.hasMrpItems,
         placedAt: finalOrder.placedAt,
         placedDate: finalOrder.placedDate,
+        estimatedMinutes: finalOrder.estimatedMinutes ?? localEstimate.estimatedMinutes,
+        readyDeadlineAt: finalOrder.readyDeadlineAt ?? localEstimate.readyDeadlineAt,
+        queueAheadCount: finalOrder.queueAheadCount ?? localEstimate.queueAheadCount,
       };
 
       const updatedHistory = [slip, ...previousOrders].slice(0, MAX_SAVED_ORDERS);
@@ -298,11 +332,60 @@ export function OrderDrawer({
                     <span>Order #{confirmedSlip.orderNumber} Confirmed</span>
                   </div>
                   <p className="text-xs text-[#5A483A] mt-1">
-                    Placed at {confirmedSlip.placedAt} · Preparing fresh in kitchen
+                    Placed at {confirmedSlip.placedAt} ·{' '}
+                    {isOrderTimerStopped({ status: slipLiveStatus })
+                      ? confirmedSlip.orderType === 'Counter Pickup'
+                        ? 'Ready at counter'
+                        : 'Ready for delivery'
+                      : 'Preparing fresh in kitchen'}
                   </p>
                 </div>
                 <FolkLotusEmblem className="w-10 h-10 shrink-0" />
               </div>
+
+              {(() => {
+                const timerStopped = isOrderTimerStopped({ status: slipLiveStatus });
+                const countdown = formatCountdownRemaining(confirmedSlip.readyDeadlineAt, slipNowMs);
+                if (timerStopped) {
+                  return (
+                    <div className="bg-[#FAF3E3] border border-[#17594A]/40 px-3.5 py-2.5">
+                      <p className="text-xs font-bold text-[#17594A]">
+                        {confirmedSlip.orderType === 'Counter Pickup'
+                          ? 'Ready to Pickup at H Pocket Counter · Timer stopped'
+                          : 'Order is Ready · Timer stopped'}
+                      </p>
+                    </div>
+                  );
+                }
+                if (countdown.isExpired) {
+                  return (
+                    <div className="bg-[#FAF3E3] border border-[#B3261E] px-3.5 py-2.5">
+                      <p className="text-xs font-bold text-[#B3261E]">{TIMER_EXPIRED_MESSAGE}</p>
+                    </div>
+                  );
+                }
+                if (confirmedSlip.readyDeadlineAt) {
+                  const ahead = confirmedSlip.queueAheadCount ?? 0;
+                  return (
+                    <div className="bg-[#FAF3E3] border border-[#1E1612]/25 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <div className="text-xs text-[#5A483A]">
+                        <p className="font-semibold text-[#1E1612]">
+                          Estimated Prep: {confirmedSlip.estimatedMinutes ?? 10} mins
+                        </p>
+                        <p>
+                          {ahead === 0
+                            ? 'Next up in kitchen'
+                            : `${ahead} ${ahead === 1 ? 'order' : 'orders'} ahead in queue`}
+                        </p>
+                      </div>
+                      <span className="font-display text-xl text-[#B3261E] tabular-nums shrink-0">
+                        {countdown.formatted}
+                      </span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
 
               <div className="space-y-1.5 text-sm">
                 <p>

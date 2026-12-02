@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bike,
   CheckCircle2,
@@ -7,7 +7,13 @@ import {
   UtensilsCrossed,
   XCircle,
 } from 'lucide-react';
-import { OrderStatus, StoredOrder } from '../utils/adminStore';
+import {
+  formatCountdownRemaining,
+  isOrderTimerStopped,
+  OrderStatus,
+  StoredOrder,
+  TIMER_EXPIRED_MESSAGE,
+} from '../utils/adminStore';
 import { CartItem } from './MenuCategoryCard';
 import {
   FolkLotusEmblem,
@@ -21,25 +27,26 @@ interface OrderHistorySectionProps {
   onReorder: (items: CartItem[]) => void;
 }
 
-const PROGRESS_STEPS: { status: OrderStatus; label: string }[] = [
-  { status: 'Pending', label: 'Received' },
-  { status: 'Preparing', label: 'Preparing' },
-  { status: 'Out for Delivery', label: 'Out for Delivery' },
-  { status: 'Completed', label: 'Delivered' },
+const PROGRESS_STEPS: { id: 'placed' | 'ready' | 'completed'; label: string }[] = [
+  { id: 'placed', label: 'Preparing' },
+  { id: 'ready', label: 'Ready' },
+  { id: 'completed', label: 'Completed' },
 ];
 
+function getProgressIndex(status: OrderStatus): number {
+  if (status === 'Closed') return 2;
+  if (status === 'Out for Delivery' || status === 'Completed') return 1;
+  return 0;
+}
+
 function getStatusMessage(status: OrderStatus, orderType: StoredOrder['orderType']): string {
-  if (status === 'Pending') return 'Order sent to Annapurna kitchen';
-  if (status === 'Preparing') return 'Cooking fresh in kitchen';
-  if (status === 'Out for Delivery') {
-    return orderType === 'Counter Pickup'
-      ? 'Ready to Pickup at H Pocket Counter'
-      : 'Out for delivery in Sarita Vihar';
+  if (status === 'Pending' || status === 'Preparing') {
+    return 'Cooking fresh in kitchen';
   }
-  if (status === 'Completed') {
+  if (status === 'Out for Delivery' || status === 'Completed') {
     return orderType === 'Counter Pickup'
-      ? 'Ready to Pickup at H Pocket Counter'
-      : 'Delivered';
+      ? 'Ready to Pickup at H Pocket Counter · Timer stopped'
+      : 'Order is Ready · Timer stopped';
   }
   if (status === 'Closed') {
     return 'Order Completed · Closed';
@@ -58,6 +65,18 @@ function StatusIcon({ status }: { status: OrderStatus }) {
 }
 
 export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionProps) {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const hasRunningTimer = orders.some(
+    (o) => !isOrderTimerStopped(o) && typeof o.readyDeadlineAt === 'number'
+  );
+
+  useEffect(() => {
+    if (!hasRunningTimer) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningTimer]);
+
   return (
     <section
       id="order-history"
@@ -80,7 +99,7 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
               </h2>
             </div>
             <p className="text-sm text-[#5A483A] mt-2.5">
-              Track how your current order is progressing or re-order past dishes.
+              Track live kitchen timers and preparation status, or re-order past dishes.
             </p>
           </div>
           {orders.length > 0 ? (
@@ -95,7 +114,7 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
             <FolkLotusEmblem className="w-11 h-11 mx-auto" />
             <p className="font-display text-xl text-[#1E1612]">No orders placed yet</p>
             <p className="text-sm text-[#5A483A] max-w-md mx-auto">
-              Once you confirm an order from the Annapurna menu card, your kitchen slip and live preparation progress appear here.
+              Once you confirm an order from the Annapurna menu card, your kitchen slip and live preparation timer appear here.
             </p>
             <a
               href="#menu"
@@ -108,7 +127,9 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
           <ul className="divide-y divide-[#1E1612]/15">
             {orders.map((order) => {
               const status = order.status ?? 'Pending';
-              const currentStepIdx = PROGRESS_STEPS.findIndex((s) => s.status === status);
+              const timerStopped = isOrderTimerStopped(order);
+              const countdown = formatCountdownRemaining(order.readyDeadlineAt, nowMs);
+              const currentStepIdx = getProgressIndex(status);
 
               return (
                 <li key={order.orderNumber} className="py-5 space-y-3">
@@ -147,6 +168,37 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
                       .join(', ')}
                   </p>
 
+                  {/* Live Queue Countdown Timer */}
+                  {!timerStopped && order.readyDeadlineAt ? (
+                    countdown.isExpired ? (
+                      <div className="bg-[#FFFDF7]/85 border border-[#B3261E] px-3.5 py-2.5">
+                        <p className="text-xs sm:text-sm font-bold text-[#B3261E]">
+                          {TIMER_EXPIRED_MESSAGE}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="bg-[#FFFDF7]/80 border border-[#1E1612]/25 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <div className="text-xs text-[#5A483A]">
+                          <span className="font-semibold text-[#1E1612]">
+                            Estimated Time: {order.estimatedMinutes ?? 10} mins
+                          </span>
+                          {typeof order.queueAheadCount === 'number' ? (
+                            <span>
+                              {' '}
+                              ·{' '}
+                              {order.queueAheadCount === 0
+                                ? 'Next in kitchen'
+                                : `${order.queueAheadCount} ${order.queueAheadCount === 1 ? 'order' : 'orders'} ahead`}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="font-display text-lg text-[#B3261E] tabular-nums shrink-0">
+                          {countdown.formatted}
+                        </span>
+                      </div>
+                    )
+                  ) : null}
+
                   {/* Scannable Order QR (active orders only) */}
                   {status !== 'Closed' && status !== 'Cancelled' ? (
                     <OrderQrCode order={order} compact />
@@ -160,22 +212,15 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
 
                     {status !== 'Cancelled' && status !== 'Closed' ? (
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        {(order.orderType === 'Counter Pickup'
-                          ? PROGRESS_STEPS.filter((s) => s.status !== 'Completed')
-                          : PROGRESS_STEPS
-                        ).map((step, idx) => {
+                        {PROGRESS_STEPS.map((step, idx) => {
                           const stepLabel =
-                            step.status === 'Out for Delivery' && order.orderType === 'Counter Pickup'
+                            step.id === 'ready' && order.orderType === 'Counter Pickup'
                               ? 'Ready to Pickup'
                               : step.label;
-                          const effectiveIdx =
-                            order.orderType === 'Counter Pickup' && status === 'Completed'
-                              ? 2
-                              : currentStepIdx;
-                          const isDoneOrCurrent = effectiveIdx >= idx;
-                          const isCurrent = effectiveIdx === idx;
+                          const isDoneOrCurrent = currentStepIdx >= idx;
+                          const isCurrent = currentStepIdx === idx;
                           return (
-                            <React.Fragment key={step.status}>
+                            <React.Fragment key={step.id}>
                               {idx > 0 ? (
                                 <span aria-hidden="true" className="text-[#5A483A]/60">
                                   ›

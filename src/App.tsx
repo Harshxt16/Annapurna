@@ -112,10 +112,7 @@ const STARTUP_PROMPT_SEEN_KEY = 'annapurna_startup_prompt_v1';
 
 function isOrderReadyOrCompleted(order: StoredOrder): boolean {
   const status = order.status ?? 'Pending';
-  return (
-    status === 'Completed' ||
-    (order.orderType === 'Counter Pickup' && status === 'Out for Delivery')
-  );
+  return status === 'Completed' || status === 'Out for Delivery';
 }
 
 export default function App() {

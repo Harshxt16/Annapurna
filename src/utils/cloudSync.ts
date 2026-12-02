@@ -36,6 +36,12 @@ function mapDocToOrder(data: Record<string, unknown>, id: string): StoredOrder {
     hasMrpItems: Boolean(data.hasMrpItems),
     placedAt: typeof data.placedAt === 'string' ? data.placedAt : '',
     placedDate: typeof data.placedDate === 'string' ? data.placedDate : undefined,
+    estimatedMinutes:
+      typeof data.estimatedMinutes === 'number' ? data.estimatedMinutes : undefined,
+    readyDeadlineAt:
+      typeof data.readyDeadlineAt === 'number' ? data.readyDeadlineAt : undefined,
+    queueAheadCount:
+      typeof data.queueAheadCount === 'number' ? data.queueAheadCount : undefined,
     status: (typeof data.status === 'string' ? data.status : 'Pending') as OrderStatus,
   };
 }
@@ -118,6 +124,15 @@ export async function createOrderInFirestore(order: StoredOrder, userId: string)
       hasMrpItems: Boolean(order.hasMrpItems),
       placedAt: order.placedAt.slice(0, 40),
       placedDate: (order.placedDate || '').slice(0, 40),
+      ...(typeof order.estimatedMinutes === 'number' && Number.isFinite(order.estimatedMinutes)
+        ? { estimatedMinutes: Math.max(1, Math.min(180, Math.round(order.estimatedMinutes))) }
+        : {}),
+      ...(typeof order.readyDeadlineAt === 'number' && Number.isFinite(order.readyDeadlineAt)
+        ? { readyDeadlineAt: Math.max(0, Math.round(order.readyDeadlineAt)) }
+        : {}),
+      ...(typeof order.queueAheadCount === 'number' && Number.isFinite(order.queueAheadCount)
+        ? { queueAheadCount: Math.max(0, Math.min(500, Math.round(order.queueAheadCount))) }
+        : {}),
       status: order.status ?? 'Pending',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -304,22 +319,24 @@ export function subscribeCustomerOrdersFromFirestore(
 }
 
 export async function saveSettingsToServerAndCloud(
-  authToken: string,
+  authToken: string | null,
   settings: ShopSettings,
   isCloudAdmin: boolean
 ): Promise<void> {
   saveShopSettings(settings);
-  try {
-    await fetch('/api/admin/settings', {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
-      body: JSON.stringify(settings),
-    });
-  } catch {
-    // Fallback saved locally
+  if (authToken) {
+    try {
+      await fetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(settings),
+      });
+    } catch {
+      // Fallback saved locally
+    }
   }
 
   if (isCloudAdmin && auth.currentUser) {
@@ -392,9 +409,16 @@ export function subscribeServerSyncStream(onSync: () => void): () => void {
   }
   const es = new EventSource('/api/orders/stream');
   const handler = () => onSync();
+  const handleError = () => {
+    if (es.readyState === EventSource.CLOSED) {
+      es.close();
+    }
+  };
   es.addEventListener('sync', handler);
+  es.addEventListener('error', handleError);
   return () => {
     es.removeEventListener('sync', handler);
+    es.removeEventListener('error', handleError);
     es.close();
   };
 }

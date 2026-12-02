@@ -25,9 +25,12 @@ import {
   MadhubaniTopRibbon,
 } from './MadhubaniMotifs';
 import {
+  computeQueueEstimate,
+  formatCountdownRemaining,
   generateOrderNumber,
   getEffectiveMenuCategories,
   getOrderStatusLabel,
+  isOrderTimerStopped,
   loadAdminOrders,
   loadMenuState,
   loadShopSettings,
@@ -42,6 +45,7 @@ import {
   ShopSettings,
   StoredMenuState,
   StoredOrder,
+  TIMER_EXPIRED_MESSAGE,
   upsertAdminOrdersCache,
 } from '../utils/adminStore';
 import { AdminQrScanner } from './AdminQrScanner';
@@ -62,29 +66,12 @@ import {
 } from '../utils/cloudSync';
 
 type AdminTab = 'orders' | 'scanner' | 'menu' | 'settings';
+type AdminStatusFilter = 'All' | 'Ready' | 'Completed';
 
 interface AdminDashboardProps {
   onExitToCustomerView: () => void;
   onStoreChanged: () => void;
 }
-
-const ORDER_STATUSES: OrderStatus[] = [
-  'Pending',
-  'Preparing',
-  'Out for Delivery',
-  'Completed',
-  'Closed',
-  'Cancelled',
-];
-
-const STATUS_TEXT_STYLES: Record<OrderStatus, string> = {
-  Pending: 'text-[#8F5108] border-[#C97A12]',
-  Preparing: 'text-[#1D3E6E] border-[#1D3E6E]',
-  'Out for Delivery': 'text-[#17594A] border-[#17594A]',
-  Completed: 'text-[#17594A] border-[#17594A]',
-  Closed: 'text-[#5A483A] border-[#1E1612]/40',
-  Cancelled: 'text-[#B3261E] border-[#B3261E]',
-};
 
 export function AdminDashboard({
   onExitToCustomerView,
@@ -102,9 +89,10 @@ export function AdminDashboard({
 
   // Orders state
   const [orders, setOrders] = useState<StoredOrder[]>(() => loadAdminOrders());
-  const [statusFilter, setStatusFilter] = useState<'All' | OrderStatus>('All');
+  const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('All');
   const [orderSearch, setOrderSearch] = useState('');
   const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   // Quick counter/phone order form state
   const [newGuestName, setNewGuestName] = useState('');
@@ -167,7 +155,13 @@ export function AdminDashboard({
 
     let cancelled = false;
     fetch('/api/admin/status')
-      .then((res) => res.json())
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
+          throw new Error('Server auth endpoint unavailable');
+        }
+        return res.json();
+      })
       .then((data) => {
         if (cancelled) return;
         if (data?.mode === 'env' || data?.mode === 'claimed' || data?.mode === 'unclaimed') {
@@ -207,6 +201,11 @@ export function AdminDashboard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passwordInput }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setAuthError('Unable to reach authentication service.');
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         setAuthError(data?.error || 'Incorrect password.');
@@ -240,6 +239,11 @@ export function AdminDashboard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: passwordInput }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setAuthError('Unable to reach authentication service.');
+        return;
+      }
       const data = await res.json();
       if (!res.ok) {
         setAuthError(data?.error || 'Could not save owner password.');
@@ -283,18 +287,35 @@ export function AdminDashboard({
 
   // Order Metrics
   const totalOrdersCount = orders.length;
-  const activeOrdersCount = orders.filter(
-    (o) => o.status !== 'Completed' && o.status !== 'Closed' && o.status !== 'Cancelled'
-  ).length;
+  const activeOrdersCount = orders.filter((o) => !isOrderTimerStopped(o)).length;
   const recordedRevenue = orders
     .filter((o) => o.status !== 'Cancelled')
     .reduce((sum, o) => sum + (o.subtotal || 0), 0);
+
+  const hasRunningTimer =
+    Boolean(authToken) &&
+    orders.some((o) => !isOrderTimerStopped(o) && typeof o.readyDeadlineAt === 'number');
+
+  useEffect(() => {
+    if (!hasRunningTimer) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningTimer]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((order) => {
       const currentStatus = order.status ?? 'Pending';
-      if (statusFilter !== 'All' && currentStatus !== statusFilter) return false;
+      if (statusFilter === 'Ready') {
+        if (currentStatus !== 'Out for Delivery' && currentStatus !== 'Completed') {
+          return false;
+        }
+      } else if (statusFilter === 'Completed') {
+        if (currentStatus !== 'Closed') {
+          return false;
+        }
+      }
       if (!q) return true;
       return (
         order.orderNumber.toLowerCase().includes(q) ||
@@ -383,15 +404,12 @@ export function AdminDashboard({
   }, [authToken, firebaseAuthReady, isAdminEmail, firebaseUser]);
 
   const handleStatusChange = (orderNumber: string, nextStatus: OrderStatus) => {
-    const targetOrder = orders.find((order) => order.orderNumber === orderNumber);
     const updated = orders.map((order) =>
       order.orderNumber === orderNumber ? { ...order, status: nextStatus } : order
     );
     setOrders(updated);
     saveAdminOrders(updated);
-    const isReadyOrDone =
-      nextStatus === 'Completed' ||
-      (targetOrder?.orderType === 'Counter Pickup' && nextStatus === 'Out for Delivery');
+    const isReadyOrDone = nextStatus === 'Completed' || nextStatus === 'Out for Delivery';
     if (isReadyOrDone) {
       playLoudOrderAlert();
       vibrateOrderAlert();
@@ -507,6 +525,7 @@ export function AdminDashboard({
 
     const now = new Date();
     const orderNumber = generateOrderNumber(now);
+    const queueEstimate = computeQueueEstimate(orders, now.getTime(), 1);
     const newOrder: StoredOrder = {
       orderNumber,
       customerName: newGuestName.trim(),
@@ -532,7 +551,10 @@ export function AdminDashboard({
       hasMrpItems: false,
       placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
-      status: 'Preparing',
+      estimatedMinutes: queueEstimate.estimatedMinutes,
+      readyDeadlineAt: queueEstimate.readyDeadlineAt,
+      queueAheadCount: queueEstimate.queueAheadCount,
+      status: 'Pending',
     };
 
     let finalOrder = newOrder;
@@ -707,7 +729,7 @@ export function AdminDashboard({
     setShopSettings(next);
     saveShopSettings(next);
     onStoreChanged();
-    if (authToken) {
+    if (authToken || isAdminEmail) {
       void saveSettingsToServerAndCloud(authToken, next, isAdminEmail).catch(() => {});
     }
     setSettingsSavedNotice('Saved & synced across devices');
@@ -1093,22 +1115,18 @@ export function AdminDashboard({
               {/* Toolbar */}
               <div className="bg-[#FFFDF7] border border-[#1E1612]/25 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                  {(['All', ...ORDER_STATUSES] as const).map((status) => (
+                  {(['All', 'Ready', 'Completed'] as const).map((filterOption) => (
                     <button
-                      key={status}
+                      key={filterOption}
                       type="button"
-                      onClick={() => setStatusFilter(status)}
+                      onClick={() => setStatusFilter(filterOption)}
                       className={`px-3 py-1.5 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        statusFilter === status
+                        statusFilter === filterOption
                           ? 'bg-[#1E1612] text-[#FFFDF7] border-[#1E1612]'
                           : 'bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/25 hover:bg-[#F2E5CA]'
                       }`}
                     >
-                      {status === 'Closed'
-                        ? 'Order Completed'
-                        : status === 'Out for Delivery'
-                          ? 'Ready / Out for Delivery'
-                          : status}
+                      {filterOption}
                     </button>
                   ))}
                 </div>
@@ -1290,6 +1308,12 @@ export function AdminDashboard({
                     <tbody className="divide-y divide-[#1E1612]/15 text-sm">
                       {filteredOrders.map((order) => {
                         const currentStatus = order.status ?? 'Pending';
+                        const timerStopped = isOrderTimerStopped(order);
+                        const countdown = formatCountdownRemaining(order.readyDeadlineAt, nowMs);
+                        const isReadySelected =
+                          currentStatus === 'Out for Delivery' || currentStatus === 'Completed';
+                        const isCompletedSelected = currentStatus === 'Closed';
+
                         return (
                           <tr key={order.orderNumber} className="hover:bg-[#FAF3E3]/60">
                             <td className="py-3 px-4 align-top whitespace-nowrap">
@@ -1325,25 +1349,65 @@ export function AdminDashboard({
                               {order.hasMrpItems ? ' + MRP' : ''}
                             </td>
                             <td className="py-3 px-4 align-top">
-                              <select
-                                aria-label={`Status for order ${order.orderNumber}`}
-                                value={currentStatus}
-                                onChange={(e) =>
-                                  handleStatusChange(order.orderNumber, e.target.value as OrderStatus)
-                                }
-                                className={`px-2.5 py-1.5 text-xs font-semibold bg-[#FFFDF7] border ${STATUS_TEXT_STYLES[currentStatus]} cursor-pointer`}
+                              {!timerStopped && order.readyDeadlineAt ? (
+                                countdown.isExpired ? (
+                                  <p className="text-[11px] font-semibold text-[#B3261E] max-w-[210px] leading-snug mb-1.5">
+                                    Timer ended · {TIMER_EXPIRED_MESSAGE}
+                                  </p>
+                                ) : (
+                                  <p className="text-xs font-semibold tabular-nums text-[#8F5108] mb-1.5 whitespace-nowrap">
+                                    {countdown.formatted} left · Est. {order.estimatedMinutes ?? 10}m
+                                    {typeof order.queueAheadCount === 'number'
+                                      ? ` (${order.queueAheadCount} ahead)`
+                                      : ''}
+                                  </p>
+                                )
+                              ) : isReadySelected ? (
+                                <p className="text-xs font-semibold text-[#17594A] mb-1.5 whitespace-nowrap">
+                                  {getOrderStatusLabel(currentStatus, order.orderType)} · Timer stopped
+                                </p>
+                              ) : isCompletedSelected ? (
+                                <p className="text-xs font-semibold text-[#5A483A] mb-1.5 whitespace-nowrap">
+                                  Completed · Timer stopped
+                                </p>
+                              ) : (
+                                <p className="text-xs font-semibold text-[#8F5108] mb-1.5 whitespace-nowrap">
+                                  {getOrderStatusLabel(currentStatus, order.orderType)}
+                                </p>
+                              )}
+
+                              <div
+                                className="flex items-center gap-1.5"
+                                role="group"
+                                aria-label={`Status options for order ${order.orderNumber}`}
                               >
-                                {(order.orderType === 'Counter Pickup'
-                                  ? ORDER_STATUSES.filter(
-                                      (s) => s !== 'Completed' || currentStatus === 'Completed'
-                                    )
-                                  : ORDER_STATUSES
-                                ).map((s) => (
-                                  <option key={s} value={s}>
-                                    {getOrderStatusLabel(s, order.orderType)}
-                                  </option>
-                                ))}
-                              </select>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleStatusChange(order.orderNumber, 'Out for Delivery')
+                                  }
+                                  aria-pressed={isReadySelected}
+                                  className={`px-2.5 py-1.5 text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                                    isReadySelected
+                                      ? 'bg-[#17594A] text-[#FFFDF7] border-[#17594A]'
+                                      : 'bg-[#FFFDF7] text-[#17594A] border-[#17594A] hover:bg-[#17594A]/10'
+                                  }`}
+                                >
+                                  Ready
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(order.orderNumber, 'Closed')}
+                                  aria-pressed={isCompletedSelected}
+                                  className={`px-2.5 py-1.5 text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                                    isCompletedSelected
+                                      ? 'bg-[#1E1612] text-[#FFFDF7] border-[#1E1612]'
+                                      : 'bg-[#FFFDF7] text-[#1E1612] border-[#1E1612]/40 hover:bg-[#FAF3E3]'
+                                  }`}
+                                >
+                                  Completed
+                                </button>
+                              </div>
                             </td>
                             <td className="py-3 px-4 align-top text-right">
                               <button

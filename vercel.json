@@ -1,0 +1,24 @@
+{
+  "redirects": [
+    {
+      "source": "/noentry/",
+      "destination": "/noentry",
+      "permanent": false
+    },
+    {
+      "source": "/noentryarea/",
+      "destination": "/noentryarea",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

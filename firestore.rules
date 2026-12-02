@@ -66,6 +66,9 @@ service cloud.firestore {
           'hasMrpItems',
           'placedAt',
           'placedDate',
+          'estimatedMinutes',
+          'readyDeadlineAt',
+          'queueAheadCount',
           'status',
           'createdAt',
           'updatedAt'
@@ -84,6 +87,9 @@ service cloud.firestore {
         data.hasMrpItems is bool &&
         data.placedAt is string && data.placedAt.size() >= 1 && data.placedAt.size() <= 40 &&
         (!('placedDate' in data) || (data.placedDate is string && data.placedDate.size() <= 40)) &&
+        (!('estimatedMinutes' in data) || (data.estimatedMinutes is number && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 180)) &&
+        (!('readyDeadlineAt' in data) || (data.readyDeadlineAt is number && data.readyDeadlineAt >= 0 && data.readyDeadlineAt <= 9999999999999)) &&
+        (!('queueAheadCount' in data) || (data.queueAheadCount is number && data.queueAheadCount >= 0 && data.queueAheadCount <= 500)) &&
         isValidOrderStatus(data.status) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
