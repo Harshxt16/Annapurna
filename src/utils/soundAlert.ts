@@ -124,8 +124,8 @@ export function notifyOrderReadyAlert(orderNumber: string, isCounterPickup: bool
     ? `Order #${orderNumber} Ready to Pickup!`
     : `Order #${orderNumber} Completed!`;
   const body = isCounterPickup
-    ? 'Show your order QR at the Annapurna counter in H Pocket, Sarita Vihar.'
-    : 'Your Annapurna order has been delivered. Enjoy your meal!';
+    ? 'Your order is ready at the Annapurna counter in H Pocket, Sarita Vihar.'
+    : 'Your Annapurna order is ready. Enjoy your meal!';
 
   const showFallback = () => {
     try {
@@ -155,41 +155,5 @@ export function notifyOrderReadyAlert(orderNumber: string, isCounterPickup: bool
       .catch(showFallback);
   } else {
     showFallback();
-  }
-}
-
-/**
- * Short confirmation chime when the admin dashboard scans an order QR.
- */
-export function playScanSuccessTone(): void {
-  const ctx = getAudioContext();
-  if (!ctx) return;
-
-  const trigger = () => {
-    const now = ctx.currentTime;
-    const notes = [
-      { offset: 0, freq: 1046.5, dur: 0.14 },
-      { offset: 0.1, freq: 1567.98, dur: 0.22 },
-    ];
-    for (const n of notes) {
-      const start = now + n.offset;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(n.freq, start);
-      gain.gain.setValueAtTime(0.001, start);
-      gain.gain.exponentialRampToValueAtTime(0.65, start + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + n.dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + n.dur + 0.02);
-    }
-  };
-
-  if (ctx.state === 'suspended') {
-    ctx.resume().then(trigger).catch(() => {});
-  } else {
-    trigger();
   }
 }

@@ -121,11 +121,7 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (
-              id.includes('AdminDashboard') ||
-              id.includes('AdminQrScanner') ||
-              id.includes('node_modules/jsqr')
-            ) {
+            if (id.includes('AdminDashboard')) {
               return 'noentryarea-admin';
             }
           },

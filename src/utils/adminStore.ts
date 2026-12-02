@@ -10,6 +10,23 @@ export type OrderStatus =
   | 'Cancelled';
 
 export const TIMER_EXPIRED_MESSAGE = 'Some gym guy stole your order give us a little time';
+export const RESTAURANT_UPI_ID = '8130799171@fam';
+export const RESTAURANT_UPI_NAME = 'Annapurna Restaurant';
+export const UPI_PAYMENT_WINDOW_MS = 10 * 60 * 1000;
+
+export function buildUpiPaymentUrl(orderNumber: string, amount: number): string {
+  const cleanOrderNumber = orderNumber.trim();
+  const params: string[] = [
+    `pa=${RESTAURANT_UPI_ID}`,
+    `pn=${encodeURIComponent(RESTAURANT_UPI_NAME)}`,
+    `tn=${encodeURIComponent(`Order ${cleanOrderNumber}`)}`,
+    `cu=INR`,
+  ];
+  if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+    params.push(`am=${amount.toFixed(2)}`);
+  }
+  return `upi://pay?${params.join('&')}`;
+}
 
 export interface StoredOrder {
   orderNumber: string;
@@ -28,6 +45,31 @@ export interface StoredOrder {
   readyDeadlineAt?: number;
   queueAheadCount?: number;
   status?: OrderStatus;
+  completedAt?: number;
+}
+
+export function getUpiPaymentWindowState(
+  order: Pick<StoredOrder, 'status' | 'completedAt'>,
+  nowMs: number = Date.now()
+): { isVisible: boolean; remainingMs: number; formatted: string } {
+  if (order.status !== 'Closed') {
+    return { isVisible: false, remainingMs: 0, formatted: '00:00' };
+  }
+  if (typeof order.completedAt !== 'number' || !Number.isFinite(order.completedAt)) {
+    return { isVisible: false, remainingMs: 0, formatted: '00:00' };
+  }
+  const remainingMs = order.completedAt + UPI_PAYMENT_WINDOW_MS - nowMs;
+  if (remainingMs <= 0) {
+    return { isVisible: false, remainingMs: 0, formatted: '00:00' };
+  }
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return {
+    isVisible: true,
+    remainingMs,
+    formatted: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
+  };
 }
 
 export function isOrderTimerStopped(order: Pick<StoredOrder, 'status'>): boolean {
@@ -332,9 +374,18 @@ export function appendAdminOrder(order: StoredOrder): StoredOrder[] {
 
 export function upsertAdminOrdersCache(incoming: StoredOrder[]): StoredOrder[] {
   const current = loadAdminOrders();
+  const currentByNum = new Map<string, StoredOrder>(current.map((o) => [o.orderNumber, o]));
   const byNum = new Map<string, StoredOrder>();
   for (const order of incoming) {
-    byNum.set(order.orderNumber, order);
+    const prev = currentByNum.get(order.orderNumber);
+    const completedAt =
+      order.status === 'Closed'
+        ? (order.completedAt ?? (prev?.status === 'Closed' ? prev.completedAt : undefined))
+        : undefined;
+    byNum.set(
+      order.orderNumber,
+      completedAt !== undefined ? { ...order, completedAt } : order
+    );
   }
   for (const order of current) {
     if (!byNum.has(order.orderNumber)) {

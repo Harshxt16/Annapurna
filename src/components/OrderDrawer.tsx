@@ -1,19 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Minus, Plus, Printer, RotateCcw, Trash2, X, CheckCircle2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  Minus,
+  Plus,
+  Printer,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { CartItem } from './MenuCategoryCard';
 import { FolkLotusEmblem } from './MadhubaniMotifs';
-import { OrderQrCode } from './OrderQrCode';
 import {
   appendAdminOrder,
+  buildUpiPaymentUrl,
   computeQueueEstimate,
   formatCountdownRemaining,
   generateOrderNumber,
+  getUpiPaymentWindowState,
   isOrderTimerStopped,
   loadAdminOrders,
   loadCustomerOrderHistory,
   ORDERS_UPDATED_EVENT,
   OrderStatus,
   recordCustomerOrderId,
+  RESTAURANT_UPI_ID,
   ShopSettings,
   StoredOrder,
   TIMER_EXPIRED_MESSAGE,
@@ -110,6 +121,7 @@ export function OrderDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedSlip, setConfirmedSlip] = useState<ConfirmedSlip | null>(null);
   const [slipLiveStatus, setSlipLiveStatus] = useState<OrderStatus>('Pending');
+  const [slipLiveCompletedAt, setSlipLiveCompletedAt] = useState<number | undefined>(undefined);
   const [slipNowMs, setSlipNowMs] = useState<number>(() => Date.now());
   const [previousOrders, setPreviousOrders] = useState<ConfirmedSlip[]>(() => loadPreviousOrders());
   const scrollBodyRef = useRef<HTMLDivElement>(null);
@@ -117,18 +129,20 @@ export function OrderDrawer({
   useEffect(() => {
     if (!confirmedSlip) {
       setSlipLiveStatus('Pending');
+      setSlipLiveCompletedAt(undefined);
       return;
     }
     const syncSlipStatus = () => {
       const history = loadCustomerOrderHistory();
       const matched = history.find((o) => o.orderNumber === confirmedSlip.orderNumber);
       if (matched) {
-        if (matched.status === 'Closed' || matched.status === 'Cancelled') {
+        if (matched.status === 'Cancelled') {
           setConfirmedSlip(null);
           onClose();
           return;
         }
         setSlipLiveStatus(matched.status ?? 'Pending');
+        setSlipLiveCompletedAt(matched.completedAt);
       }
     };
     syncSlipStatus();
@@ -140,12 +154,20 @@ export function OrderDrawer({
     };
   }, [confirmedSlip, onClose]);
 
+  const slipUpiWindow = getUpiPaymentWindowState(
+    { status: slipLiveStatus, completedAt: slipLiveCompletedAt },
+    slipNowMs
+  );
+  const shouldTickSlip = Boolean(
+    confirmedSlip && (!isOrderTimerStopped({ status: slipLiveStatus }) || slipUpiWindow.isVisible)
+  );
+
   useEffect(() => {
-    if (!confirmedSlip || isOrderTimerStopped({ status: slipLiveStatus })) return;
+    if (!shouldTickSlip) return;
     setSlipNowMs(Date.now());
     const id = window.setInterval(() => setSlipNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [confirmedSlip, slipLiveStatus]);
+  }, [shouldTickSlip]);
 
   if (!isOpen) return null;
 
@@ -333,11 +355,13 @@ export function OrderDrawer({
                   </div>
                   <p className="text-xs text-[#5A483A] mt-1">
                     Placed at {confirmedSlip.placedAt} ·{' '}
-                    {isOrderTimerStopped({ status: slipLiveStatus })
-                      ? confirmedSlip.orderType === 'Counter Pickup'
-                        ? 'Ready at counter'
-                        : 'Ready for delivery'
-                      : 'Preparing fresh in kitchen'}
+                    {slipLiveStatus === 'Closed'
+                      ? 'Order completed'
+                      : isOrderTimerStopped({ status: slipLiveStatus })
+                        ? confirmedSlip.orderType === 'Counter Pickup'
+                          ? 'Ready at counter'
+                          : 'Ready for delivery'
+                        : 'Preparing fresh in kitchen'}
                   </p>
                 </div>
                 <FolkLotusEmblem className="w-10 h-10 shrink-0" />
@@ -346,6 +370,15 @@ export function OrderDrawer({
               {(() => {
                 const timerStopped = isOrderTimerStopped({ status: slipLiveStatus });
                 const countdown = formatCountdownRemaining(confirmedSlip.readyDeadlineAt, slipNowMs);
+                if (slipLiveStatus === 'Closed') {
+                  return (
+                    <div className="bg-[#FAF3E3] border border-[#17594A] px-3.5 py-2.5">
+                      <p className="text-xs font-bold text-[#17594A]">
+                        Order Completed · Closed
+                      </p>
+                    </div>
+                  );
+                }
                 if (timerStopped) {
                   return (
                     <div className="bg-[#FAF3E3] border border-[#17594A]/40 px-3.5 py-2.5">
@@ -443,7 +476,29 @@ export function OrderDrawer({
                 </p>
               ) : null}
 
-              <OrderQrCode order={confirmedSlip} />
+              {slipUpiWindow.isVisible ? (
+                <div className="bg-[#FAF3E3] border border-[#17594A] p-3.5 space-y-2.5">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-bold text-[#17594A] tabular-nums">
+                      Pay via UPI ({RESTAURANT_UPI_ID}) · Closes in {slipUpiWindow.formatted}
+                    </p>
+                    <p className="text-xs text-[#5A483A] tabular-nums">
+                      Amount: ₹{confirmedSlip.subtotal} · Message: Order {confirmedSlip.orderNumber}
+                    </p>
+                  </div>
+                  <a
+                    href={buildUpiPaymentUrl(confirmedSlip.orderNumber, confirmedSlip.subtotal)}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#17594A] hover:bg-[#114237] text-[#FFFDF7] text-sm font-semibold transition-colors"
+                  >
+                    <span>
+                      {confirmedSlip.subtotal > 0
+                        ? `Pay ₹${confirmedSlip.subtotal} via UPI`
+                        : 'Pay via UPI'}
+                    </span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                </div>
+              ) : null}
 
               <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
                 <button

@@ -43,6 +43,15 @@ function mapDocToOrder(data: Record<string, unknown>, id: string): StoredOrder {
     queueAheadCount:
       typeof data.queueAheadCount === 'number' ? data.queueAheadCount : undefined,
     status: (typeof data.status === 'string' ? data.status : 'Pending') as OrderStatus,
+    completedAt:
+      data.status === 'Closed'
+        ? typeof data.completedAt === 'number'
+          ? data.completedAt
+          : typeof (data.updatedAt as { toMillis?: () => number } | undefined)?.toMillis ===
+              'function'
+            ? (data.updatedAt as { toMillis: () => number }).toMillis()
+            : undefined
+        : undefined,
   };
 }
 

@@ -8,7 +8,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  buildUpiPaymentUrl,
   formatCountdownRemaining,
+  getUpiPaymentWindowState,
   isOrderTimerStopped,
   OrderStatus,
   StoredOrder,
@@ -79,8 +81,8 @@ export function BottomOrderNotification({
   const shouldTick = Boolean(
     latestOrder &&
       !isDismissed &&
-      !isOrderTimerStopped(latestOrder) &&
-      typeof latestOrder.readyDeadlineAt === 'number'
+      ((!isOrderTimerStopped(latestOrder) && typeof latestOrder.readyDeadlineAt === 'number') ||
+        getUpiPaymentWindowState(latestOrder, nowMs).isVisible)
   );
 
   useEffect(() => {
@@ -125,6 +127,7 @@ export function BottomOrderNotification({
   const countdown = formatCountdownRemaining(order.readyDeadlineAt, nowMs);
   const timerStopped = isOrderTimerStopped(order);
   const isExpired = !timerStopped && Boolean(order.readyDeadlineAt) && countdown.isExpired;
+  const upiWindow = getUpiPaymentWindowState(order, nowMs);
 
   const statusAccentClass = isExpired
     ? 'text-[#B3261E]'
@@ -157,6 +160,19 @@ export function BottomOrderNotification({
         </a>
 
         <div className="flex items-center gap-2 shrink-0">
+          {upiWindow.isVisible ? (
+            <a
+              href={buildUpiPaymentUrl(order.orderNumber, order.subtotal)}
+              className="inline-flex items-center gap-1 px-3 py-1 bg-[#17594A] hover:bg-[#114237] text-[#FFFDF7] text-xs font-semibold tabular-nums whitespace-nowrap shrink-0"
+            >
+              <span>
+                {order.subtotal > 0
+                  ? `Pay ₹${order.subtotal} UPI (${upiWindow.formatted})`
+                  : `Pay UPI (${upiWindow.formatted})`}
+              </span>
+            </a>
+          ) : null}
+
           {isReadyOrCompleted && onPlayAlert ? (
             <button
               type="button"

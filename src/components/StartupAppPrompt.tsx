@@ -113,7 +113,7 @@ export function StartupAppPrompt({
                     Install Annapurna App on Phone
                   </p>
                   <p className="text-xs text-[#5A483A] leading-relaxed">
-                    Add Annapurna to your home screen for one-tap menu access, faster ordering, and order QR slips.
+                    Add Annapurna to your home screen for one-tap menu access, faster ordering, and live kitchen updates.
                   </p>
                 </div>
               </div>

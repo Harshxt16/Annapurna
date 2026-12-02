@@ -202,6 +202,7 @@ export interface ServerStoredOrder {
   readyDeadlineAt?: number;
   queueAheadCount?: number;
   status: 'Pending' | 'Preparing' | 'Out for Delivery' | 'Completed' | 'Closed' | 'Cancelled';
+  completedAt?: number;
 }
 
 export interface ServerShopSettings {
@@ -420,6 +421,16 @@ function sanitizeIncomingOrder(
       ? Math.min(500, Math.round(body.queueAheadCount))
       : queueAheadCount;
 
+  const completedAt =
+    statusCandidate === 'Closed'
+      ? allowProvidedOrderNumber &&
+        typeof body.completedAt === 'number' &&
+        Number.isFinite(body.completedAt) &&
+        body.completedAt >= 0
+        ? Math.round(body.completedAt)
+        : now.getTime()
+      : undefined;
+
   return {
     order: {
       orderNumber,
@@ -438,6 +449,7 @@ function sanitizeIncomingOrder(
       readyDeadlineAt,
       queueAheadCount: finalQueueAhead,
       status: statusCandidate,
+      ...(completedAt !== undefined ? { completedAt } : {}),
     },
   };
 }
@@ -640,9 +652,14 @@ export function attachApiRoutes(app: Express): void {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
+    const nextStatus = status as ServerStoredOrder['status'];
     serverState.orders[idx] = {
       ...serverState.orders[idx],
-      status: status as ServerStoredOrder['status'],
+      status: nextStatus,
+      completedAt:
+        nextStatus === 'Closed'
+          ? (serverState.orders[idx].completedAt ?? Date.now())
+          : undefined,
     };
     persistServerState();
     broadcastSyncPing();

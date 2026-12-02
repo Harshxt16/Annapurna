@@ -9,7 +9,6 @@ import {
   KeyRound,
   Lock,
   Plus,
-  QrCode,
   RefreshCw,
   RotateCcw,
   Search,
@@ -48,7 +47,6 @@ import {
   TIMER_EXPIRED_MESSAGE,
   upsertAdminOrdersCache,
 } from '../utils/adminStore';
-import { AdminQrScanner } from './AdminQrScanner';
 import { playLoudOrderAlert, vibrateOrderAlert } from '../utils/soundAlert';
 import { useFirebase } from '../contexts/FirebaseContext';
 import {
@@ -65,7 +63,7 @@ import {
   updateOrderStatusOnServer,
 } from '../utils/cloudSync';
 
-type AdminTab = 'orders' | 'scanner' | 'menu' | 'settings';
+type AdminTab = 'orders' | 'menu' | 'settings';
 type AdminStatusFilter = 'All' | 'Ready' | 'Completed';
 
 interface AdminDashboardProps {
@@ -405,7 +403,14 @@ export function AdminDashboard({
 
   const handleStatusChange = (orderNumber: string, nextStatus: OrderStatus) => {
     const updated = orders.map((order) =>
-      order.orderNumber === orderNumber ? { ...order, status: nextStatus } : order
+      order.orderNumber === orderNumber
+        ? {
+            ...order,
+            status: nextStatus,
+            completedAt:
+              nextStatus === 'Closed' ? (order.completedAt ?? Date.now()) : undefined,
+          }
+        : order
     );
     setOrders(updated);
     saveAdminOrders(updated);
@@ -423,78 +428,6 @@ export function AdminDashboard({
       void updateOrderStatusInFirestore(orderNumber, nextStatus).catch(() => {
         // Order may exist only in local/server queue if placed without customer Google sign-in
       });
-    }
-  };
-
-  const handleCompleteScannedOrder = (scanned: {
-    orderNumber: string;
-    customerName: string;
-    amount: number;
-    hasMrp: boolean;
-    orderType: 'Home Delivery' | 'Counter Pickup';
-    paymentMode?: 'Cash on Delivery' | 'UPI on Delivery';
-  }) => {
-    const matched = orders.find(
-      (o) => o.orderNumber.toUpperCase() === scanned.orderNumber.toUpperCase()
-    );
-    let updated: StoredOrder[];
-    if (matched) {
-      updated = orders.map((order) =>
-        order.orderNumber.toUpperCase() === scanned.orderNumber.toUpperCase()
-          ? { ...order, status: 'Closed' as OrderStatus }
-          : order
-      );
-      setOrders(updated);
-      saveAdminOrders(updated);
-      onStoreChanged();
-
-      if (authToken) {
-        void updateOrderStatusOnServer(authToken, matched.orderNumber, 'Closed');
-      }
-      if (isAdminEmail && firebaseUser) {
-        void updateOrderStatusInFirestore(matched.orderNumber, 'Closed').catch(() => {});
-      }
-      return;
-    }
-
-    const now = new Date();
-    const closedRecord: StoredOrder = {
-      orderNumber: scanned.orderNumber,
-      customerName: scanned.customerName,
-      phone: 'QR Verified',
-      address:
-        scanned.orderType === 'Counter Pickup'
-          ? 'Counter Pickup — H Pocket, Sarita Vihar'
-          : 'Sarita Vihar, Delhi',
-      paymentMode: scanned.paymentMode ?? 'Cash on Delivery',
-      orderType: scanned.orderType,
-      notes: 'Closed via QR Scanner',
-      items: [
-        {
-          key: `qr-${scanned.orderNumber}`,
-          itemId: 'qr-verified',
-          name: 'QR Verified Order',
-          portion: 'Regular',
-          unitPrice: scanned.amount,
-          quantity: 1,
-        },
-      ],
-      subtotal: scanned.amount,
-      hasMrpItems: scanned.hasMrp,
-      placedAt: now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-      placedDate: now.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
-      status: 'Closed',
-    };
-    updated = [closedRecord, ...orders];
-    setOrders(updated);
-    saveAdminOrders(updated);
-    onStoreChanged();
-
-    if (authToken) {
-      void createAdminOrderOnServer(authToken, closedRecord);
-    }
-    if (isAdminEmail && firebaseUser) {
-      void createOrderInFirestore(closedRecord, firebaseUser.uid).catch(() => {});
     }
   };
 
@@ -955,19 +888,6 @@ export function AdminDashboard({
 
             <button
               type="button"
-              onClick={() => setActiveTab('scanner')}
-              className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'scanner'
-                  ? 'bg-[#B3261E] text-[#FFFDF7]'
-                  : 'text-[#1E1612] hover:bg-[#FAF3E3]'
-              }`}
-            >
-              <QrCode className="w-4 h-4 shrink-0" />
-              <span>Scan Order QR</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setActiveTab('menu')}
               className={`flex items-center gap-2.5 px-3.5 py-2.5 text-sm font-semibold text-left transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'menu'
@@ -1047,11 +967,9 @@ export function AdminDashboard({
             <span className="font-semibold text-[#1E1612]">
               {activeTab === 'orders'
                 ? 'Orders Queue'
-                : activeTab === 'scanner'
-                  ? 'Scan Order QR'
-                  : activeTab === 'menu'
-                    ? 'Menu & Pricing'
-                    : 'Kitchen Settings'}
+                : activeTab === 'menu'
+                  ? 'Menu & Pricing'
+                  : 'Kitchen Settings'}
             </span>
           </div>
 
@@ -1143,14 +1061,6 @@ export function AdminDashboard({
                       className="w-full pl-8 pr-3 py-1.5 min-h-[38px] bg-[#FAF3E3] border border-[#1E1612]/30 text-xs text-[#1E1612] focus:outline-none focus:border-[#B3261E]"
                     />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('scanner')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] border border-[#1E1612] bg-[#FAF3E3] hover:bg-[#F2E5CA] text-[#1E1612] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                    <span>Scan QR</span>
-                  </button>
                   <button
                     type="button"
                     onClick={() => setIsNewOrderOpen(true)}
@@ -1427,15 +1337,6 @@ export function AdminDashboard({
                 </div>
               )}
             </>
-          ) : null}
-
-          {/* TAB 2: ORDER QR SCANNER */}
-          {activeTab === 'scanner' ? (
-            <AdminQrScanner
-              orders={orders}
-              onCompleteScannedOrder={handleCompleteScannedOrder}
-              autoStartCamera
-            />
           ) : null}
 
           {/* TAB 2: MENU & PRICING */}

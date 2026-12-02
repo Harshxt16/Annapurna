@@ -112,7 +112,7 @@ const STARTUP_PROMPT_SEEN_KEY = 'annapurna_startup_prompt_v1';
 
 function isOrderReadyOrCompleted(order: StoredOrder): boolean {
   const status = order.status ?? 'Pending';
-  return status === 'Completed' || status === 'Out for Delivery';
+  return status === 'Completed' || status === 'Out for Delivery' || status === 'Closed';
 }
 
 export default function App() {
@@ -439,7 +439,7 @@ export default function App() {
   const activeNotificationOrder = useMemo(() => {
     const latest = orderHistory[0];
     if (!latest) return null;
-    if (latest.status === 'Closed' || latest.status === 'Cancelled') return null;
+    if (latest.status === 'Cancelled') return null;
     return latest;
   }, [orderHistory]);
 

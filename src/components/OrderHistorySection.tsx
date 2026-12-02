@@ -3,14 +3,18 @@ import {
   Bike,
   CheckCircle2,
   Clock,
+  ExternalLink,
   RotateCcw,
   UtensilsCrossed,
   XCircle,
 } from 'lucide-react';
 import {
+  buildUpiPaymentUrl,
   formatCountdownRemaining,
+  getUpiPaymentWindowState,
   isOrderTimerStopped,
   OrderStatus,
+  RESTAURANT_UPI_ID,
   StoredOrder,
   TIMER_EXPIRED_MESSAGE,
 } from '../utils/adminStore';
@@ -20,7 +24,6 @@ import {
   MadhubaniCorner,
   MadhubaniMiniRibbon,
 } from './MadhubaniMotifs';
-import { OrderQrCode } from './OrderQrCode';
 
 interface OrderHistorySectionProps {
   orders: StoredOrder[];
@@ -66,16 +69,18 @@ function StatusIcon({ status }: { status: OrderStatus }) {
 
 export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionProps) {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const hasRunningTimer = orders.some(
-    (o) => !isOrderTimerStopped(o) && typeof o.readyDeadlineAt === 'number'
+  const hasActiveTick = orders.some(
+    (o) =>
+      (!isOrderTimerStopped(o) && typeof o.readyDeadlineAt === 'number') ||
+      getUpiPaymentWindowState(o, nowMs).isVisible
   );
 
   useEffect(() => {
-    if (!hasRunningTimer) return;
+    if (!hasActiveTick) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [hasRunningTimer]);
+  }, [hasActiveTick]);
 
   return (
     <section
@@ -129,6 +134,7 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
               const status = order.status ?? 'Pending';
               const timerStopped = isOrderTimerStopped(order);
               const countdown = formatCountdownRemaining(order.readyDeadlineAt, nowMs);
+              const upiWindow = getUpiPaymentWindowState(order, nowMs);
               const currentStepIdx = getProgressIndex(status);
 
               return (
@@ -199,9 +205,28 @@ export function OrderHistorySection({ orders, onReorder }: OrderHistorySectionPr
                     )
                   ) : null}
 
-                  {/* Scannable Order QR (active orders only) */}
-                  {status !== 'Closed' && status !== 'Cancelled' ? (
-                    <OrderQrCode order={order} compact />
+                  {/* Pay through UPI option when order is Completed (open for 10 mins) */}
+                  {upiWindow.isVisible ? (
+                    <div className="bg-[#FFFDF7]/90 border border-[#17594A] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-bold text-[#17594A] tabular-nums">
+                          Order Completed · Pay via UPI (Closes in {upiWindow.formatted})
+                        </p>
+                        <p className="text-xs text-[#5A483A] tabular-nums">
+                          {order.subtotal > 0 ? `₹${order.subtotal} · ` : ''}
+                          UPI ID: {RESTAURANT_UPI_ID} · Note: Order {order.orderNumber}
+                        </p>
+                      </div>
+                      <a
+                        href={buildUpiPaymentUrl(order.orderNumber, order.subtotal)}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[38px] bg-[#17594A] hover:bg-[#114237] text-[#FFFDF7] text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span>
+                          {order.subtotal > 0 ? `Pay ₹${order.subtotal} via UPI` : 'Pay via UPI'}
+                        </span>
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      </a>
+                    </div>
                   ) : null}
 
                   {/* Frosted Glass Kitchen Progress Strip */}
