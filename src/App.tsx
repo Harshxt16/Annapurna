@@ -14,6 +14,7 @@ import { DesktopBlockedNotice } from './components/DesktopBlockedNotice';
 import { OrderHistorySection } from './components/OrderHistorySection';
 import { BottomOrderNotification } from './components/BottomOrderNotification';
 import { StartupAppPrompt } from './components/StartupAppPrompt';
+import { ServiceModeGate, ZOMATO_DELIVERY_URL } from './components/ServiceModeGate';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
   getCustomerOrderIds,
@@ -120,6 +121,7 @@ export default function App() {
   const [isDesktopBlocked, setIsDesktopBlocked] = useState<boolean>(() =>
     isDesktopOrLaptopDevice()
   );
+  const [hasSelectedDineInOrTakeaway, setHasSelectedDineInOrTakeaway] = useState<boolean>(false);
   const { isInstallable, isInstalled, isIOS, install: installPwa } = usePWAInstall();
   const [isStartupPromptOpen, setIsStartupPromptOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -468,6 +470,14 @@ export default function App() {
 
   if (isDesktopBlocked) {
     return <DesktopBlockedNotice />;
+  }
+
+  if (!hasSelectedDineInOrTakeaway) {
+    return (
+      <ServiceModeGate
+        onSelectDineInTakeaway={() => setHasSelectedDineInOrTakeaway(true)}
+      />
+    );
   }
 
   return (
@@ -875,24 +885,29 @@ export default function App() {
 
             <div className="space-y-1.5 text-sm">
               <h4 className="font-display text-lg text-[#1E1612]">
-                Home Delivery &amp; Counter
+                Dine-In, Takeaway &amp; Delivery
               </h4>
               {shopSettings.acceptingOrders ? (
                 <p className="font-semibold text-[#17594A] tabular-nums">
-                  Currently delivering in 30-45 mins
+                  Counter &amp; Dine-In orders ready in 10-20 mins
                 </p>
               ) : (
                 <p className="font-semibold text-[#B3261E]">
-                  Online delivery currently paused
+                  Online ordering currently paused
                 </p>
               )}
               <p className="text-[#5A483A]">
-                {shopSettings.freeHomeDelivery
-                  ? 'Free Home Delivery across Sarita Vihar'
-                  : 'Local Home Delivery across Sarita Vihar'}
+                For doorstep Home Delivery:{' '}
+                <a
+                  href={ZOMATO_DELIVERY_URL}
+                  rel="noopener noreferrer"
+                  className="font-semibold text-[#B3261E] hover:underline"
+                >
+                  Order via Zomato
+                </a>
               </p>
               <p className="text-[#5A483A]">
-                Payment: Cash on Delivery / UPI on Delivery
+                Payment: Cash / UPI at Counter
               </p>
               <p className="text-[#5A483A]">
                 All prices in Indian Rupees (INR) · Beverages on MRP

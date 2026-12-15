@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { CartItem } from './MenuCategoryCard';
 import { FolkLotusEmblem } from './MadhubaniMotifs';
+import { ZOMATO_DELIVERY_URL } from './ServiceModeGate';
 import {
   appendAdminOrder,
   buildUpiPaymentUrl,
@@ -114,7 +115,7 @@ export function OrderDrawer({
   const [customerName, setCustomerName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('H Pocket, Sarita Vihar, Delhi');
-  const [orderType, setOrderType] = useState<'Home Delivery' | 'Counter Pickup'>('Home Delivery');
+  const [orderType, setOrderType] = useState<'Home Delivery' | 'Counter Pickup'>('Counter Pickup');
   const [paymentMode, setPaymentMode] = useState<'Cash on Delivery' | 'UPI on Delivery'>('Cash on Delivery');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
@@ -610,25 +611,25 @@ export function OrderDrawer({
               {/* Delivery / Pickup Verification Form */}
               <form onSubmit={handleConfirmOrder} className="bg-[#FFFDF7] madhubani-sheet p-5 space-y-4">
                 <h3 className="font-display text-lg text-[#1E1612] border-b border-[#1E1612]/15 pb-2">
-                  Delivery & Pickup Details
+                  Dine-In / Takeaway Details
                 </h3>
 
-                {/* Service Type Segmented Buttons */}
+                {/* Service Type Choice */}
                 <div className="grid grid-cols-2 gap-2">
-                  {(['Home Delivery', 'Counter Pickup'] as const).map((type) => (
-                    <button
-                      key={type}
-                      type="button"
-                      onClick={() => setOrderType(type)}
-                      className={`py-2 px-3 text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-                        orderType === type
-                          ? 'bg-[#1D3E6E] text-[#FFFDF7] border-[#1D3E6E]'
-                          : 'bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/30 hover:bg-[#F2E5CA]'
-                      }`}
-                    >
-                      {type}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setOrderType('Counter Pickup')}
+                    className="py-2 px-3 text-xs font-semibold border bg-[#1D3E6E] text-[#FFFDF7] border-[#1D3E6E] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Dine-In / Takeaway
+                  </button>
+                  <a
+                    href={ZOMATO_DELIVERY_URL}
+                    rel="noopener noreferrer"
+                    className="py-2 px-3 text-xs font-semibold border bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/30 hover:bg-[#F2E5CA] text-center transition-colors whitespace-nowrap"
+                  >
+                    Home Delivery (Zomato)
+                  </a>
                 </div>
 
                 <div>
