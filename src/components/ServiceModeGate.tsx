@@ -72,6 +72,7 @@ export function ServiceModeGate({ onSelectDineInTakeaway }: ServiceModeGateProps
 
               <a
                 href={ZOMATO_DELIVERY_URL}
+                target="_blank"
                 rel="noopener noreferrer"
                 className="w-full text-left bg-[#FAF3E3] hover:bg-[#F2E5CA] text-[#1E1612] border border-[#1E1612] p-4 sm:p-5 flex items-center justify-between gap-4 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B3261E]"
               >

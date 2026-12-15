@@ -625,6 +625,7 @@ export function OrderDrawer({
                   </button>
                   <a
                     href={ZOMATO_DELIVERY_URL}
+                    target="_blank"
                     rel="noopener noreferrer"
                     className="py-2 px-3 text-xs font-semibold border bg-[#FAF3E3] text-[#1E1612] border-[#1E1612]/30 hover:bg-[#F2E5CA] text-center transition-colors whitespace-nowrap"
                   >

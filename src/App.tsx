@@ -900,6 +900,7 @@ export default function App() {
                 For doorstep Home Delivery:{' '}
                 <a
                   href={ZOMATO_DELIVERY_URL}
+                  target="_blank"
                   rel="noopener noreferrer"
                   className="font-semibold text-[#B3261E] hover:underline"
                 >
