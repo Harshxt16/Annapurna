@@ -43,9 +43,17 @@ export function DesktopBlockedNotice() {
             <FolkLotusEmblem className="w-14 h-14" />
           </div>
 
-          <p className="text-xs sm:text-sm font-semibold text-[#5A483A]">
-            {RESTAURANT_INFO.restaurant} · {RESTAURANT_INFO.location}
-          </p>
+          <div className="space-y-0.5">
+            <p className="font-display text-2xl sm:text-3xl text-[#1E1612] leading-tight">
+              अnnapurna Restaurant
+            </p>
+            <p className="text-xs font-semibold text-[#B3261E]">
+              Ravi Chaap Corner
+            </p>
+            <p className="text-xs sm:text-sm font-semibold text-[#5A483A] pt-0.5">
+              {RESTAURANT_INFO.location}
+            </p>
+          </div>
 
           <h1
             id="mobile-only-heading"

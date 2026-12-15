@@ -13,12 +13,12 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  CustomerOrderTokenEntry,
   loadShopSettings,
   OrderStatus,
   saveShopSettings,
   ShopSettings,
   StoredOrder,
-  upsertAdminOrdersCache,
 } from './adminStore';
 
 function mapDocToOrder(data: Record<string, unknown>, id: string): StoredOrder {
@@ -87,7 +87,9 @@ export async function reserveDailyOrderNumberInFirestore(now: Date = new Date())
   }
 }
 
-export async function submitOrderToServer(order: StoredOrder): Promise<StoredOrder | null> {
+export async function submitOrderToServer(
+  order: StoredOrder
+): Promise<{ order: StoredOrder; accessToken?: string } | null> {
   try {
     const res = await fetch('/api/orders', {
       method: 'POST',
@@ -95,8 +97,12 @@ export async function submitOrderToServer(order: StoredOrder): Promise<StoredOrd
       body: JSON.stringify(order),
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { order?: StoredOrder };
-    return data?.order ?? null;
+    const data = (await res.json()) as { order?: StoredOrder; accessToken?: string };
+    if (!data?.order) return null;
+    return {
+      order: data.order,
+      ...(typeof data.accessToken === 'string' ? { accessToken: data.accessToken } : {}),
+    };
   } catch {
     return null;
   }
@@ -152,14 +158,14 @@ export async function createOrderInFirestore(order: StoredOrder, userId: string)
 }
 
 export async function fetchCustomerOrdersFromServer(
-  orderNumbers: string[]
+  tokens: CustomerOrderTokenEntry[]
 ): Promise<StoredOrder[] | null> {
-  if (orderNumbers.length === 0) return [];
+  if (tokens.length === 0) return [];
   try {
     const res = await fetch('/api/orders/status-batch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderNumbers: orderNumbers.slice(0, 30) }),
+      body: JSON.stringify({ orders: tokens.slice(0, 30) }),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { orders?: StoredOrder[] };
@@ -276,8 +282,7 @@ export function subscribeAdminOrdersFromFirestore(
       const list = snapshot.docs.map((d) =>
         mapDocToOrder(d.data() as Record<string, unknown>, d.id)
       );
-      const merged = upsertAdminOrdersCache(list);
-      onOrders(merged);
+      onOrders(list);
     },
     (error) => {
       try {
@@ -312,7 +317,6 @@ export function subscribeCustomerOrdersFromFirestore(
         .sort((a, b) => b.createdMillis - a.createdMillis)
         .map((entry) => entry.order);
 
-      upsertAdminOrdersCache(list);
       onOrders(list);
     },
     (error) => {

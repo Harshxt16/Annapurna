@@ -2,6 +2,7 @@ import React from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { ManagedMenuCategory, ManagedMenuItem } from '../utils/adminStore';
 import { MadhubaniCorner } from './MadhubaniMotifs';
+import { getDishThumbnailUrl } from '../utils/dishThumbnail';
 
 export type PortionType = 'Half' | 'Full' | 'Regular' | 'MRP';
 
@@ -151,23 +152,37 @@ export function MenuCategoryCard({
                 key={item.id}
                 className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
               >
-                <div className="min-w-0 pr-2">
-                  <div className={`text-[15px] font-semibold leading-snug ${item.available === false ? 'text-[#5A483A] line-through' : 'text-[#1E1612]'}`}>
-                    {item.n}
-                    {item.approx ? (
-                      <sup className="ml-0.5 text-xs text-[#B3261E] font-semibold" title="Board rate verified at counter">
-                        *
-                      </sup>
+                <div className="flex items-start sm:items-center gap-3 min-w-0 pr-2">
+                  <img
+                    src={getDishThumbnailUrl(item.id, item.n, category.id)}
+                    alt={item.n}
+                    width={56}
+                    height={56}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    className={`w-14 h-14 shrink-0 object-cover border border-[#1E1612]/25 bg-[#FAF3E3] ${
+                      item.available === false ? 'opacity-50 grayscale' : ''
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className={`text-[15px] font-semibold leading-snug ${item.available === false ? 'text-[#5A483A] line-through' : 'text-[#1E1612]'}`}>
+                      {item.n}
+                      {item.approx ? (
+                        <sup className="ml-0.5 text-xs text-[#B3261E] font-semibold" title="Board rate verified at counter">
+                          *
+                        </sup>
+                      ) : null}
+                    </div>
+                    {item.available === false ? (
+                      <p className="text-xs font-medium text-[#B3261E] mt-0.5">
+                        Currently Unavailable
+                      </p>
+                    ) : null}
+                    {item.desc ? (
+                      <p className="text-xs text-[#5A483A] mt-1 leading-relaxed">{item.desc}</p>
                     ) : null}
                   </div>
-                  {item.available === false ? (
-                    <p className="text-xs font-medium text-[#B3261E] mt-0.5">
-                      Currently Unavailable
-                    </p>
-                  ) : null}
-                  {item.desc ? (
-                    <p className="text-xs text-[#5A483A] mt-1 leading-relaxed">{item.desc}</p>
-                  ) : null}
                 </div>
 
                 <div className="flex items-center justify-end gap-2 sm:gap-3 shrink-0">

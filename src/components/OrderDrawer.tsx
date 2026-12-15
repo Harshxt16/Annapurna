@@ -13,18 +13,17 @@ import { CartItem } from './MenuCategoryCard';
 import { FolkLotusEmblem } from './MadhubaniMotifs';
 import { ZOMATO_DELIVERY_URL } from './ServiceModeGate';
 import {
-  appendAdminOrder,
+  appendCustomerOrder,
   buildUpiPaymentUrl,
   computeQueueEstimate,
   formatCountdownRemaining,
   generateOrderNumber,
   getUpiPaymentWindowState,
   isOrderTimerStopped,
-  loadAdminOrders,
   loadCustomerOrderHistory,
   ORDERS_UPDATED_EVENT,
   OrderStatus,
-  recordCustomerOrderId,
+  recordCustomerOrderAccess,
   RESTAURANT_UPI_ID,
   ShopSettings,
   StoredOrder,
@@ -69,6 +68,16 @@ interface ConfirmedSlip {
   queueAheadCount?: number;
 }
 
+function sanitizeSlipForStorage(slip: ConfirmedSlip): ConfirmedSlip {
+  return {
+    ...slip,
+    customerName: '',
+    phone: '',
+    address: '',
+    notes: '',
+  };
+}
+
 function loadPreviousOrders(): ConfirmedSlip[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -84,7 +93,8 @@ function loadPreviousOrders(): ConfirmedSlip[] {
           Array.isArray(entry.items) &&
           entry.items.length > 0
       )
-      .slice(0, MAX_SAVED_ORDERS);
+      .slice(0, MAX_SAVED_ORDERS)
+      .map(sanitizeSlipForStorage);
   } catch {
     return [];
   }
@@ -93,9 +103,10 @@ function loadPreviousOrders(): ConfirmedSlip[] {
 function savePreviousOrders(orders: ConfirmedSlip[]) {
   if (typeof window === 'undefined') return;
   try {
+    const sanitized = orders.slice(0, MAX_SAVED_ORDERS).map(sanitizeSlipForStorage);
     window.localStorage.setItem(
       PREVIOUS_ORDERS_STORAGE_KEY,
-      JSON.stringify(orders.slice(0, MAX_SAVED_ORDERS))
+      JSON.stringify(sanitized)
     );
   } catch {
     // Ignore storage quota or private-browsing errors silently
@@ -208,7 +219,7 @@ export function OrderDrawer({
     try {
       const now = new Date();
       const totalUnits = items.reduce((sum, item) => sum + item.quantity, 0);
-      const localEstimate = computeQueueEstimate(loadAdminOrders(), now.getTime(), totalUnits);
+      const localEstimate = computeQueueEstimate(loadCustomerOrderHistory(), now.getTime(), totalUnits);
       const draftOrder: StoredOrder = {
         orderNumber: generateOrderNumber(now),
         customerName: customerName.trim(),
@@ -232,9 +243,17 @@ export function OrderDrawer({
       };
 
       let finalOrder = draftOrder;
-      const serverOrder = await submitOrderToServer(draftOrder);
-      if (serverOrder) {
-        finalOrder = serverOrder;
+      let orderAccessToken: string | undefined;
+      const serverResponse = await submitOrderToServer(draftOrder);
+      if (serverResponse) {
+        finalOrder = {
+          ...serverResponse.order,
+          customerName: draftOrder.customerName,
+          phone: draftOrder.phone,
+          address: draftOrder.address,
+          notes: draftOrder.notes,
+        };
+        orderAccessToken = serverResponse.accessToken;
       } else if (user?.emailVerified) {
         try {
           const cloudOrderNum = await reserveDailyOrderNumberInFirestore(now);
@@ -270,11 +289,11 @@ export function OrderDrawer({
         queueAheadCount: finalOrder.queueAheadCount ?? localEstimate.queueAheadCount,
       };
 
-      const updatedHistory = [slip, ...previousOrders].slice(0, MAX_SAVED_ORDERS);
+      const updatedHistory = [sanitizeSlipForStorage(slip), ...previousOrders].slice(0, MAX_SAVED_ORDERS);
       setPreviousOrders(updatedHistory);
       savePreviousOrders(updatedHistory);
-      appendAdminOrder({ ...finalOrder, status: finalOrder.status ?? 'Pending' });
-      recordCustomerOrderId(slip.orderNumber);
+      appendCustomerOrder({ ...finalOrder, status: finalOrder.status ?? 'Pending' });
+      recordCustomerOrderAccess(slip.orderNumber, orderAccessToken);
       setConfirmedSlip(slip);
       onClearCart();
     } finally {
@@ -290,15 +309,6 @@ export function OrderDrawer({
 
   const handleReorder = (pastOrder: ConfirmedSlip) => {
     onReorderItems(pastOrder.items);
-    if (!customerName.trim() && pastOrder.customerName) {
-      setCustomerName(pastOrder.customerName);
-    }
-    if (!phone.trim() && pastOrder.phone) {
-      setPhone(pastOrder.phone);
-    }
-    if (pastOrder.orderType === 'Home Delivery' && pastOrder.address) {
-      setAddress(pastOrder.address);
-    }
     setOrderType(pastOrder.orderType);
     setPaymentMode(pastOrder.paymentMode);
     setConfirmedSlip(null);
@@ -331,7 +341,7 @@ export function OrderDrawer({
               {confirmedSlip ? 'Kitchen Order Slip' : 'Your Order Bag'}
             </h2>
             <p className="text-xs text-[#5A483A]">
-              Annapurna Restaurant · Free Home Delivery
+              अnnapurna Restaurant · Ravi Chaap Corner
             </p>
           </div>
           <button

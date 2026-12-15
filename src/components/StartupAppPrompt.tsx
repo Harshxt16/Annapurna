@@ -81,12 +81,15 @@ export function StartupAppPrompt({
             <div className="flex items-center gap-3">
               <FolkLotusEmblem className="w-11 h-11 shrink-0" />
               <div>
-                <p className="text-xs font-semibold text-[#5A483A]">
-                  Annapurna Restaurant · Sarita Vihar
+                <p className="font-display text-base text-[#1E1612] leading-tight">
+                  अnnapurna Restaurant
+                </p>
+                <p className="text-[11px] font-semibold text-[#5A483A]">
+                  <span className="text-[#B3261E]">Ravi Chaap Corner</span> · Sarita Vihar
                 </p>
                 <h2
                   id="startup-app-heading"
-                  className="font-display text-2xl text-[#1E1612] leading-tight"
+                  className="font-display text-xl sm:text-2xl text-[#1E1612] leading-tight mt-0.5"
                 >
                   Download App &amp; Enable Alerts
                 </h2>

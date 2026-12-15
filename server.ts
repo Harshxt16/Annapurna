@@ -30,6 +30,34 @@ async function startServer() {
   attachApiRoutes(app);
 
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const cleanPath = req.path.toLowerCase();
+    if (
+      cleanPath === '/.env' ||
+      cleanPath.startsWith('/.env.') ||
+      cleanPath.startsWith('/.data') ||
+      cleanPath.startsWith('/.git') ||
+      cleanPath.startsWith('/server') ||
+      cleanPath === '/server.ts' ||
+      cleanPath === '/api/index' ||
+      cleanPath === '/api/index.ts' ||
+      cleanPath === '/firestore.rules' ||
+      cleanPath === '/firebase-blueprint.json' ||
+      cleanPath === '/package.json' ||
+      cleanPath === '/package-lock.json' ||
+      cleanPath === '/bun.lock'
+    ) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+
+    if (/^\/noentry(?:area)?(\/.*)?$/i.test(req.path)) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+    }
+
     const slashMatch = /^\/(noentry(?:area)?)\/+$/i.exec(req.path);
     if (slashMatch) {
       const qIdx = req.originalUrl.indexOf('?');

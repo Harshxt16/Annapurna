@@ -30,22 +30,18 @@ import {
   getEffectiveMenuCategories,
   getOrderStatusLabel,
   isOrderTimerStopped,
-  loadAdminOrders,
   loadMenuState,
   loadShopSettings,
   ManagedMenuCategory,
   ManagedMenuItem,
-  ORDERS_UPDATED_EVENT,
   OrderStatus,
   resetMenuState,
-  saveAdminOrders,
   saveMenuState,
   saveShopSettings,
   ShopSettings,
   StoredMenuState,
   StoredOrder,
   TIMER_EXPIRED_MESSAGE,
-  upsertAdminOrdersCache,
 } from '../utils/adminStore';
 import { playLoudOrderAlert, vibrateOrderAlert } from '../utils/soundAlert';
 import { useFirebase } from '../contexts/FirebaseContext';
@@ -85,8 +81,8 @@ export function AdminDashboard({
 
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
 
-  // Orders state
-  const [orders, setOrders] = useState<StoredOrder[]>(() => loadAdminOrders());
+  // Orders state (kept strictly in memory while unlocked; never cached in shared browser storage)
+  const [orders, setOrders] = useState<StoredOrder[]>([]);
   const [statusFilter, setStatusFilter] = useState<AdminStatusFilter>('All');
   const [orderSearch, setOrderSearch] = useState('');
   const [isNewOrderOpen, setIsNewOrderOpen] = useState(false);
@@ -264,6 +260,8 @@ export function AdminDashboard({
   const handleLockDesk = async () => {
     const token = authToken;
     setAuthToken(null);
+    setOrders([]);
+    setOrderSearch('');
     setPasswordInput('');
     setAuthError('');
     if (token) {
@@ -329,8 +327,7 @@ export function AdminDashboard({
     try {
       const serverOrders = await fetchAdminOrdersFromServer(token);
       if (serverOrders) {
-        const merged = upsertAdminOrdersCache(serverOrders);
-        setOrders(merged);
+        setOrders(serverOrders);
         onStoreChanged();
       }
     } finally {
@@ -346,8 +343,7 @@ export function AdminDashboard({
     const refresh = async () => {
       const serverOrders = await fetchAdminOrdersFromServer(authToken);
       if (!active || !serverOrders) return;
-      const merged = upsertAdminOrdersCache(serverOrders);
-      setOrders(merged);
+      setOrders(serverOrders);
       onStoreChanged();
     };
 
@@ -359,19 +355,16 @@ export function AdminDashboard({
       void refresh();
     }, 5000);
 
-    const handleLocalUpdate = () => {
-      setOrders(loadAdminOrders());
+    const handleSettingsUpdate = () => {
       setShopSettings(loadShopSettings());
     };
-    window.addEventListener(ORDERS_UPDATED_EVENT, handleLocalUpdate);
-    window.addEventListener('storage', handleLocalUpdate);
+    window.addEventListener('storage', handleSettingsUpdate);
 
     return () => {
       active = false;
       unsubscribeStream();
       window.clearInterval(pollInterval);
-      window.removeEventListener(ORDERS_UPDATED_EVENT, handleLocalUpdate);
-      window.removeEventListener('storage', handleLocalUpdate);
+      window.removeEventListener('storage', handleSettingsUpdate);
     };
   }, [authToken]);
 
@@ -381,8 +374,19 @@ export function AdminDashboard({
     setCloudSyncError('');
 
     const unsubOrders = subscribeAdminOrdersFromFirestore(
-      (merged) => {
-        setOrders(merged);
+      (cloudOrders) => {
+        setOrders((prev) => {
+          const byNum = new Map<string, StoredOrder>();
+          for (const order of cloudOrders) {
+            byNum.set(order.orderNumber, order);
+          }
+          for (const order of prev) {
+            if (!byNum.has(order.orderNumber)) {
+              byNum.set(order.orderNumber, order);
+            }
+          }
+          return Array.from(byNum.values());
+        });
         onStoreChanged();
       },
       () => {
@@ -413,7 +417,6 @@ export function AdminDashboard({
         : order
     );
     setOrders(updated);
-    saveAdminOrders(updated);
     const isReadyOrDone = nextStatus === 'Completed' || nextStatus === 'Out for Delivery';
     if (isReadyOrDone) {
       playLoudOrderAlert();
@@ -432,9 +435,7 @@ export function AdminDashboard({
   };
 
   const handleDeleteOrder = (orderNumber: string) => {
-    const updated = orders.filter((order) => order.orderNumber !== orderNumber);
-    setOrders(updated);
-    saveAdminOrders(updated);
+    setOrders((prev) => prev.filter((order) => order.orderNumber !== orderNumber));
     if (authToken) {
       void deleteOrderOnServer(authToken, orderNumber);
     }
@@ -498,12 +499,10 @@ export function AdminDashboard({
       }
     }
 
-    const updated = [
+    setOrders((prev) => [
       finalOrder,
-      ...loadAdminOrders().filter((o) => o.orderNumber !== finalOrder.orderNumber),
-    ];
-    setOrders(updated);
-    saveAdminOrders(updated);
+      ...prev.filter((o) => o.orderNumber !== finalOrder.orderNumber),
+    ]);
     onStoreChanged();
 
     if (isAdminEmail && firebaseUser) {
@@ -723,9 +722,14 @@ export function AdminDashboard({
 
             <div className="text-center space-y-2 mb-6">
               <FolkLotusEmblem className="w-12 h-12 mx-auto" />
-              <p className="text-xs font-semibold text-[#5A483A]">
-                {RESTAURANT_INFO.restaurant} · Owner Desk
-              </p>
+              <div className="space-y-0.5">
+                <p className="font-display text-xl text-[#1E1612] leading-tight">
+                  अnnapurna
+                </p>
+                <p className="text-[11px] font-semibold text-[#B3261E]">
+                  Ravi Chaap Corner · Owner Desk
+                </p>
+              </div>
               <h1
                 id="owner-auth-heading"
                 className="font-display text-3xl text-[#1E1612]"
@@ -866,7 +870,10 @@ export function AdminDashboard({
       <aside className="lg:w-64 shrink-0 bg-[#FFFDF7] border-b lg:border-b-0 lg:border-r border-[#1E1612]/25 flex flex-col justify-between">
         <div>
           <div className="px-5 py-4 border-b border-[#1E1612]/20">
-            <h1 className="font-display text-2xl text-[#1E1612]">Annapurna</h1>
+            <h1 className="font-display text-2xl text-[#1E1612] leading-tight">अnnapurna</h1>
+            <p className="text-[11px] font-semibold text-[#B3261E] mt-0.5">
+              Ravi Chaap Corner
+            </p>
             <p className="text-xs font-medium text-[#5A483A] mt-0.5">
               Owner Desk · H Pocket, Sarita Vihar
             </p>

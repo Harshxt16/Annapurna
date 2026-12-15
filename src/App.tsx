@@ -17,17 +17,18 @@ import { StartupAppPrompt } from './components/StartupAppPrompt';
 import { ServiceModeGate, ZOMATO_DELIVERY_URL } from './components/ServiceModeGate';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
-  getCustomerOrderIds,
+  getCustomerOrderTokens,
   getEffectiveMenuCategories,
   loadCustomerOrderHistory,
   loadShopSettings,
   ManagedMenuCategory,
   ManagedMenuItem,
   ORDERS_UPDATED_EVENT,
-  recordCustomerOrderId,
+  purgeLegacySharedPiiStorage,
+  recordCustomerOrderAccess,
   ShopSettings,
   StoredOrder,
-  upsertAdminOrdersCache,
+  upsertCustomerOrdersCache,
 } from './utils/adminStore';
 import { notifyOrderReadyAlert, unlockAudioContext } from './utils/soundAlert';
 import { useFirebase } from './contexts/FirebaseContext';
@@ -110,6 +111,54 @@ function isNoEntryAreaUrl(): boolean {
 }
 
 const STARTUP_PROMPT_SEEN_KEY = 'annapurna_startup_prompt_v1';
+
+const SENSITIVE_LINK_PARAMS = new Set([
+  'token',
+  'accesstoken',
+  'access_token',
+  'phone',
+  'mobile',
+  'name',
+  'customername',
+  'customer_name',
+  'address',
+  'email',
+  'order',
+  'orderid',
+  'order_id',
+  'ordernumber',
+  'order_number',
+  'customer',
+  'notes',
+]);
+
+function stripSensitiveLinkParams(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (SENSITIVE_LINK_PARAMS.has(key.toLowerCase())) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (
+      url.hash &&
+      /(?:^|[?#&])(token|accesstoken|access_token|phone|mobile|name|customername|customer_name|address|email|order|orderid|order_id|ordernumber|order_number|customer|notes)=/i.test(
+        url.hash
+      )
+    ) {
+      url.hash = /noentry/i.test(url.hash) ? '#noentry' : '';
+      changed = true;
+    }
+    if (changed) {
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    }
+  } catch {
+    // Ignore URL parsing errors
+  }
+}
 
 function isOrderReadyOrCompleted(order: StoredOrder): boolean {
   const status = order.status ?? 'Pending';
@@ -208,6 +257,9 @@ export default function App() {
     }
     ogUrl.content = canonicalUrl;
 
+    purgeLegacySharedPiiStorage();
+    stripSensitiveLinkParams();
+
     const handleUnlockAudio = () => {
       unlockAudioContext();
     };
@@ -215,6 +267,7 @@ export default function App() {
       setIsDesktopBlocked(isDesktopOrLaptopDevice());
     };
     const syncRoute = () => {
+      stripSensitiveLinkParams();
       if (isRunningAsInstalledApp()) {
         const nextUrl = new URL(window.location.href);
         if (
@@ -272,11 +325,11 @@ export default function App() {
       if (active && latestSettings) {
         setShopSettings(latestSettings);
       }
-      const ids = getCustomerOrderIds();
-      if (ids.length === 0) return;
-      const serverOrders = await fetchCustomerOrdersFromServer(ids);
+      const tokens = getCustomerOrderTokens();
+      if (tokens.length === 0) return;
+      const serverOrders = await fetchCustomerOrdersFromServer(tokens);
       if (!active || !serverOrders) return;
-      upsertAdminOrdersCache(serverOrders);
+      upsertCustomerOrdersCache(serverOrders);
       setOrderHistory(loadCustomerOrderHistory());
     };
 
@@ -313,8 +366,9 @@ export default function App() {
         firebaseUser.uid,
         (cloudOrders) => {
           for (const ord of cloudOrders) {
-            recordCustomerOrderId(ord.orderNumber);
+            recordCustomerOrderAccess(ord.orderNumber);
           }
+          upsertCustomerOrdersCache(cloudOrders);
           setOrderHistory(loadCustomerOrderHistory());
         },
         () => {
@@ -497,9 +551,14 @@ export default function App() {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-8">
           <a
             href="#top"
-            className="font-display text-2xl sm:text-3xl text-[#1E1612] tracking-wide whitespace-nowrap shrink-0 hover:text-[#B3261E] transition-colors"
+            className="flex flex-col leading-none whitespace-nowrap shrink-0 group"
           >
-            Annapurna
+            <span className="font-display text-2xl sm:text-3xl text-[#1E1612] tracking-wide group-hover:text-[#B3261E] transition-colors leading-none">
+              अnnapurna
+            </span>
+            <span className="text-[10px] sm:text-[11px] font-semibold text-[#B3261E] tracking-wide mt-0.5">
+              Ravi Chaap Corner
+            </span>
           </a>
 
           <nav
@@ -575,9 +634,14 @@ export default function App() {
                   </p>
                 </div>
 
-                <h1 className="font-display text-4xl sm:text-5xl text-[#1E1612] leading-[1.12] text-balance">
-                  {RESTAURANT_INFO.restaurant}
-                </h1>
+                <div>
+                  <h1 className="font-display text-4xl sm:text-5xl text-[#1E1612] leading-[1.12] text-balance">
+                    अnnapurna Restaurant
+                  </h1>
+                  <p className="text-sm sm:text-base font-semibold text-[#B3261E] mt-1">
+                    Ravi Chaap Corner
+                  </p>
+                </div>
 
                 <p className="mt-4 text-base text-[#5A483A] leading-relaxed max-w-xl">
                   Known in H Pocket, Sarita Vihar for creamy charcoal-grilled Malai Chaap, homestyle North Indian curries, hot tawa rotis, and street-style Indo-Chinese cooked fresh to order.
@@ -738,7 +802,7 @@ export default function App() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-2xl sm:text-3xl text-[#1E1612]">
-                  Annapurna Rate Card
+                  अnnapurna Rate Card
                 </h2>
                 <p className="text-xs sm:text-sm text-[#5A483A]">
                   Tap any Half, Full, or single rate button to add dishes to your order bag.
@@ -874,9 +938,14 @@ export default function App() {
             <div>
               <div className="flex items-center gap-3">
                 <FolkLotusEmblem className="w-9 h-9 shrink-0" />
-                <span className="font-display text-2xl text-[#1E1612]">
-                  Annapurna Restaurant
-                </span>
+                <div>
+                  <span className="block font-display text-2xl text-[#1E1612] leading-tight">
+                    अnnapurna Restaurant
+                  </span>
+                  <span className="block text-xs font-semibold text-[#B3261E]">
+                    Ravi Chaap Corner
+                  </span>
+                </div>
               </div>
               <p className="text-sm text-[#5A483A] mt-2.5 leading-relaxed">
                 H Pocket, Sarita Vihar, Delhi. Fresh vegetarian North Indian curries, tandoori soya chaap, rotis, and Chinese dishes.
@@ -940,7 +1009,7 @@ export default function App() {
           </div>
 
           <div className="mt-7 pt-4 border-t border-[#1E1612]/15 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[#5A483A]">
-            <span>Annapurna Restaurant · H Pocket, Sarita Vihar, New Delhi</span>
+            <span>अnnapurna Restaurant · Ravi Chaap Corner · H Pocket, Sarita Vihar, New Delhi</span>
             <a
               href="https://www.instagram.com/harshxt.xi/"
               target="_blank"

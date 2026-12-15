@@ -6,6 +6,64 @@ import path from 'path';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
+const DATA_DIR = process.env.VERCEL
+  ? path.resolve('/tmp', 'annapurna-data')
+  : path.resolve(process.cwd(), '.data');
+const ORDERS_FILE = path.resolve(DATA_DIR, 'orders.json');
+const AUTH_FILE = path.resolve(DATA_DIR, 'auth.json');
+
+interface CredentialRecord {
+  salt: string;
+  hash: string;
+}
+
+interface PersistedAuthState {
+  claimedCredential: CredentialRecord | null;
+  sessionSecret: string;
+}
+
+function loadPersistedAuthState(): PersistedAuthState {
+  try {
+    if (fs.existsSync(AUTH_FILE)) {
+      const raw = fs.readFileSync(AUTH_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedAuthState>;
+      const cred =
+        parsed.claimedCredential &&
+        typeof parsed.claimedCredential.salt === 'string' &&
+        typeof parsed.claimedCredential.hash === 'string'
+          ? parsed.claimedCredential
+          : null;
+      const secret =
+        typeof parsed.sessionSecret === 'string' && parsed.sessionSecret.length >= 32
+          ? parsed.sessionSecret
+          : crypto.randomBytes(32).toString('hex');
+      return { claimedCredential: cred, sessionSecret: secret };
+    }
+  } catch {
+    // Fallback below
+  }
+  return {
+    claimedCredential: null,
+    sessionSecret: EPHEMERAL_FALLBACK_SECRET,
+  };
+}
+
+const persistedAuthState: PersistedAuthState = loadPersistedAuthState();
+
+function persistAuthState(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+    }
+    fs.writeFileSync(AUTH_FILE, JSON.stringify(persistedAuthState, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  } catch {
+    // Ignore filesystem errors in read-only runtimes; memory state stays active
+  }
+}
+
 function getEnvAdminPassword(): string {
   const raw = process.env.ADMIN_DASHBOARD_PASSWORD;
   return typeof raw === 'string' ? raw.trim() : '';
@@ -22,15 +80,9 @@ function getSessionSecret(): string {
       .update('annapurna-owner-session-secret-v1')
       .digest('hex');
   }
-  return EPHEMERAL_FALLBACK_SECRET;
+  return persistedAuthState.sessionSecret;
 }
 
-interface CredentialRecord {
-  salt: string;
-  hash: string;
-}
-
-let claimedCredential: CredentialRecord | null = null;
 const revokedTokens = new Set<string>();
 
 interface RateEntry {
@@ -61,9 +113,26 @@ function verifyEnvPassword(candidate: string, configured: string): boolean {
   return crypto.timingSafeEqual(candidateHash, configuredHash);
 }
 
+function hashOrderAccessToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function verifyOrderAccessToken(candidateToken: string, storedHash: string | undefined): boolean {
+  if (!storedHash || typeof candidateToken !== 'string' || !/^[a-f0-9]{48}$/i.test(candidateToken)) {
+    return false;
+  }
+  const candidateHash = hashOrderAccessToken(candidateToken);
+  const candidateBuf = Buffer.from(candidateHash, 'hex');
+  const storedBuf = Buffer.from(storedHash, 'hex');
+  if (candidateBuf.length !== storedBuf.length || candidateBuf.length === 0) {
+    return false;
+  }
+  return crypto.timingSafeEqual(candidateBuf, storedBuf);
+}
+
 function getAuthMode(): 'env' | 'claimed' | 'unclaimed' {
   if (getEnvAdminPassword().length > 0) return 'env';
-  if (claimedCredential !== null) return 'claimed';
+  if (persistedAuthState.claimedCredential !== null) return 'claimed';
   return 'unclaimed';
 }
 
@@ -203,6 +272,57 @@ export interface ServerStoredOrder {
   queueAheadCount?: number;
   status: 'Pending' | 'Preparing' | 'Out for Delivery' | 'Completed' | 'Closed' | 'Cancelled';
   completedAt?: number;
+  accessTokenHash?: string;
+}
+
+export type PublicAdminOrderView = Omit<ServerStoredOrder, 'accessTokenHash'>;
+
+export interface CustomerOrderStatusView {
+  orderNumber: string;
+  customerName: string;
+  phone: string;
+  address: string;
+  paymentMode: 'Cash on Delivery' | 'UPI on Delivery';
+  orderType: 'Home Delivery' | 'Counter Pickup';
+  notes: string;
+  items: ServerOrderItem[];
+  subtotal: number;
+  hasMrpItems: boolean;
+  placedAt: string;
+  placedDate?: string;
+  estimatedMinutes?: number;
+  readyDeadlineAt?: number;
+  queueAheadCount?: number;
+  status: 'Pending' | 'Preparing' | 'Out for Delivery' | 'Completed' | 'Closed' | 'Cancelled';
+  completedAt?: number;
+}
+
+function toAdminOrderView(order: ServerStoredOrder): PublicAdminOrderView {
+  const { accessTokenHash: _hidden, ...rest } = order;
+  return rest;
+}
+
+// Strip PII (name, phone, address, notes) from customer polling responses
+function toCustomerStatusView(order: ServerStoredOrder): CustomerOrderStatusView {
+  return {
+    orderNumber: order.orderNumber,
+    customerName: '',
+    phone: '',
+    address: '',
+    paymentMode: order.paymentMode,
+    orderType: order.orderType,
+    notes: '',
+    items: order.items,
+    subtotal: order.subtotal,
+    hasMrpItems: order.hasMrpItems,
+    placedAt: order.placedAt,
+    ...(order.placedDate ? { placedDate: order.placedDate } : {}),
+    ...(order.estimatedMinutes !== undefined ? { estimatedMinutes: order.estimatedMinutes } : {}),
+    ...(order.readyDeadlineAt !== undefined ? { readyDeadlineAt: order.readyDeadlineAt } : {}),
+    ...(order.queueAheadCount !== undefined ? { queueAheadCount: order.queueAheadCount } : {}),
+    status: order.status,
+    ...(order.completedAt !== undefined ? { completedAt: order.completedAt } : {}),
+  };
 }
 
 export interface ServerShopSettings {
@@ -216,11 +336,6 @@ interface PersistedServerState {
   dailySeq: { dateKey: string; seq: number };
   settings: ServerShopSettings;
 }
-
-const DATA_DIR = process.env.VERCEL
-  ? path.resolve('/tmp', 'annapurna-data')
-  : path.resolve(process.cwd(), '.data');
-const ORDERS_FILE = path.resolve(DATA_DIR, 'orders.json');
 
 function loadPersistedServerState(): PersistedServerState {
   const fallback: PersistedServerState = {
@@ -272,9 +387,12 @@ const serverState: PersistedServerState = loadPersistedServerState();
 function persistServerState(): void {
   try {
     if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
     }
-    fs.writeFileSync(ORDERS_FILE, JSON.stringify(serverState, null, 2), 'utf8');
+    fs.writeFileSync(ORDERS_FILE, JSON.stringify(serverState, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
   } catch {
     // Ignore filesystem errors in read-only runtimes; memory state stays active
   }
@@ -470,6 +588,13 @@ function broadcastSyncPing(): void {
 export function attachApiRoutes(app: Express): void {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
+  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
 
   app.get('/api/admin/status', (_req: Request, res: Response) => {
     const mode = getAuthMode();
@@ -493,7 +618,8 @@ export function attachApiRoutes(app: Express): void {
       return;
     }
 
-    claimedCredential = hashPassword(password);
+    persistedAuthState.claimedCredential = hashPassword(password);
+    persistAuthState();
     const token = createSignedToken();
     res.status(201).json({ token, mode: 'claimed' });
   });
@@ -516,8 +642,8 @@ export function attachApiRoutes(app: Express): void {
     let valid = false;
     if (mode === 'env') {
       valid = verifyEnvPassword(password, getEnvAdminPassword());
-    } else if (claimedCredential) {
-      valid = verifyAgainstRecord(password, claimedCredential);
+    } else if (persistedAuthState.claimedCredential) {
+      valid = verifyAgainstRecord(password, persistedAuthState.claimedCredential);
     }
 
     if (!valid) {
@@ -573,7 +699,7 @@ export function attachApiRoutes(app: Express): void {
     });
   });
 
-  // Public customer order placement across devices
+  // Public customer order placement — issues a one-time secret accessToken to the placing device
   app.post('/api/orders', (req: Request, res: Response) => {
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     const { order, error } = sanitizeIncomingOrder(body, 'Pending', false);
@@ -582,24 +708,54 @@ export function attachApiRoutes(app: Express): void {
       return;
     }
 
+    const accessToken = crypto.randomBytes(24).toString('hex');
+    const storedOrder: ServerStoredOrder = {
+      ...order,
+      accessTokenHash: hashOrderAccessToken(accessToken),
+    };
+
     serverState.orders = [
-      order,
-      ...serverState.orders.filter((o) => o.orderNumber !== order.orderNumber),
+      storedOrder,
+      ...serverState.orders.filter((o) => o.orderNumber !== storedOrder.orderNumber),
     ].slice(0, 200);
     persistServerState();
     broadcastSyncPing();
-    res.status(201).json({ order });
+    res.status(201).json({
+      order: toCustomerStatusView(storedOrder),
+      accessToken,
+    });
   });
 
-  // Public customer status lookup strictly scoped to the device's own order numbers
+  // Customer status lookup strictly requires per-order secret accessToken and returns zero PII
   app.post('/api/orders/status-batch', (req: Request, res: Response) => {
-    const rawIds = Array.isArray(req.body?.orderNumbers) ? req.body.orderNumbers.slice(0, 30) : [];
-    const wanted = new Set<string>(
-      rawIds
-        .filter((id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{3,32}$/.test(id))
-        .map((id: string) => id.toUpperCase())
-    );
-    const matched = serverState.orders.filter((o) => wanted.has(o.orderNumber.toUpperCase()));
+    const rawEntries = Array.isArray(req.body?.orders) ? req.body.orders.slice(0, 30) : [];
+    const tokenByOrderNumber = new Map<string, string>();
+    for (const entry of rawEntries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as Record<string, unknown>;
+      const orderNumber = typeof rec.orderNumber === 'string' ? rec.orderNumber.trim() : '';
+      const accessToken = typeof rec.accessToken === 'string' ? rec.accessToken.trim() : '';
+      if (
+        /^[a-zA-Z0-9_-]{3,32}$/.test(orderNumber) &&
+        /^[a-f0-9]{48}$/i.test(accessToken)
+      ) {
+        tokenByOrderNumber.set(orderNumber.toUpperCase(), accessToken);
+      }
+    }
+
+    if (tokenByOrderNumber.size === 0) {
+      res.json({ orders: [] });
+      return;
+    }
+
+    const matched: CustomerOrderStatusView[] = [];
+    for (const order of serverState.orders) {
+      const candidateToken = tokenByOrderNumber.get(order.orderNumber.toUpperCase());
+      if (candidateToken && verifyOrderAccessToken(candidateToken, order.accessTokenHash)) {
+        matched.push(toCustomerStatusView(order));
+      }
+    }
+
     res.json({ orders: matched });
   });
 
@@ -609,7 +765,7 @@ export function attachApiRoutes(app: Express): void {
 
   // Protected Owner Desk endpoints
   app.get('/api/admin/orders', requireAdminAuth, (_req: Request, res: Response) => {
-    res.json({ orders: serverState.orders });
+    res.json({ orders: serverState.orders.map(toAdminOrderView) });
   });
 
   app.post('/api/admin/orders', requireAdminAuth, (req: Request, res: Response) => {
@@ -624,13 +780,20 @@ export function attachApiRoutes(app: Express): void {
       (o) => o.orderNumber.toUpperCase() === order.orderNumber.toUpperCase()
     );
     if (existsIdx >= 0) {
-      serverState.orders[existsIdx] = { ...serverState.orders[existsIdx], status: order.status };
-    } else {
-      serverState.orders = [order, ...serverState.orders].slice(0, 200);
+      serverState.orders[existsIdx] = {
+        ...serverState.orders[existsIdx],
+        status: order.status,
+      };
+      persistServerState();
+      broadcastSyncPing();
+      res.status(201).json({ order: toAdminOrderView(serverState.orders[existsIdx]) });
+      return;
     }
+
+    serverState.orders = [order, ...serverState.orders].slice(0, 200);
     persistServerState();
     broadcastSyncPing();
-    res.status(201).json({ order });
+    res.status(201).json({ order: toAdminOrderView(order) });
   });
 
   app.patch('/api/admin/orders/:orderNumber/status', requireAdminAuth, (req: Request, res: Response) => {
@@ -663,7 +826,7 @@ export function attachApiRoutes(app: Express): void {
     };
     persistServerState();
     broadcastSyncPing();
-    res.json({ order: serverState.orders[idx] });
+    res.json({ order: toAdminOrderView(serverState.orders[idx]) });
   });
 
   app.delete('/api/admin/orders/:orderNumber', requireAdminAuth, (req: Request, res: Response) => {

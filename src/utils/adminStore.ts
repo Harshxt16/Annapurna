@@ -164,12 +164,43 @@ export interface ShopSettings {
   kitchenNotice: string;
 }
 
-const ADMIN_ORDERS_KEY = 'annapurna_admin_orders_v1';
+const LEGACY_ADMIN_ORDERS_KEY = 'annapurna_admin_orders_v1';
+const CUSTOMER_ORDERS_KEY = 'annapurna_customer_orders_v1';
 const CUSTOMER_ORDER_IDS_KEY = 'annapurna_customer_order_ids_v1';
+const CUSTOMER_ORDER_TOKENS_KEY = 'annapurna_customer_order_tokens_v1';
 const DAILY_ORDER_SEQ_KEY = 'annapurna_daily_order_seq_v1';
 const MENU_STATE_KEY = 'annapurna_menu_state_v1';
 const SHOP_SETTINGS_KEY = 'annapurna_shop_settings_v1';
 export const ORDERS_UPDATED_EVENT = 'annapurna-orders-updated';
+
+export interface CustomerOrderTokenEntry {
+  orderNumber: string;
+  accessToken: string;
+}
+
+export function stripOrderPii(order: StoredOrder): StoredOrder {
+  return {
+    orderNumber: order.orderNumber,
+    customerName: '',
+    phone: '',
+    address: '',
+    paymentMode: order.paymentMode,
+    orderType: order.orderType,
+    notes: '',
+    items: Array.isArray(order.items) ? order.items : [],
+    subtotal: typeof order.subtotal === 'number' ? order.subtotal : 0,
+    hasMrpItems: Boolean(order.hasMrpItems),
+    placedAt: order.placedAt,
+    ...(order.placedDate ? { placedDate: order.placedDate } : {}),
+    ...(order.estimatedMinutes !== undefined ? { estimatedMinutes: order.estimatedMinutes } : {}),
+    ...(order.readyDeadlineAt !== undefined ? { readyDeadlineAt: order.readyDeadlineAt } : {}),
+    ...(order.queueAheadCount !== undefined ? { queueAheadCount: order.queueAheadCount } : {}),
+    status: order.status ?? 'Pending',
+    ...(order.status === 'Closed' && order.completedAt !== undefined
+      ? { completedAt: order.completedAt }
+      : {}),
+  };
+}
 
 export function generateOrderNumber(now: Date = new Date()): string {
   const year = now.getFullYear();
@@ -195,8 +226,8 @@ export function generateOrderNumber(now: Date = new Date()): string {
       // Ignore storage errors
     }
 
-    const adminOrders = loadAdminOrders();
-    for (const order of adminOrders) {
+    const customerOrders = loadCustomerOrderHistory();
+    for (const order of customerOrders) {
       if (order.placedDate && order.placedDate !== todayDisplayDate) continue;
       const match = seqPattern.exec(order.orderNumber.trim());
       if (match) {
@@ -334,49 +365,114 @@ export function getEffectiveMenuCategories(menuState?: StoredMenuState): Managed
   });
 }
 
-export function loadAdminOrders(): StoredOrder[] {
+function loadRawCustomerOrders(): StoredOrder[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = window.localStorage.getItem(ADMIN_ORDERS_KEY);
+    const raw = window.localStorage.getItem(CUSTOMER_ORDERS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (entry): entry is StoredOrder =>
-        Boolean(entry) &&
-        typeof entry.orderNumber === 'string' &&
-        Array.isArray(entry.items)
-    );
+    return parsed
+      .filter(
+        (entry): entry is StoredOrder =>
+          Boolean(entry) &&
+          typeof entry.orderNumber === 'string' &&
+          Array.isArray(entry.items)
+      )
+      .map(stripOrderPii);
   } catch {
     return [];
   }
 }
 
-export function saveAdminOrders(orders: StoredOrder[]): void {
+function saveCustomerOrders(orders: StoredOrder[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(ADMIN_ORDERS_KEY, JSON.stringify(orders.slice(0, 100)));
+    const sanitized = orders.slice(0, 30).map(stripOrderPii);
+    window.localStorage.setItem(CUSTOMER_ORDERS_KEY, JSON.stringify(sanitized));
     window.dispatchEvent(new Event(ORDERS_UPDATED_EVENT));
   } catch {
     // Ignore storage errors
   }
 }
 
-export function appendAdminOrder(order: StoredOrder): StoredOrder[] {
-  const current = loadAdminOrders();
+export function purgeLegacySharedPiiStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const legacyAdminRaw = window.localStorage.getItem(LEGACY_ADMIN_ORDERS_KEY);
+    if (legacyAdminRaw) {
+      const ids = new Set(getCustomerOrderIds());
+      if (ids.size > 0) {
+        const parsed = JSON.parse(legacyAdminRaw);
+        if (Array.isArray(parsed)) {
+          const ownOrders = parsed
+            .filter(
+              (entry): entry is StoredOrder =>
+                Boolean(entry) &&
+                typeof entry.orderNumber === 'string' &&
+                Array.isArray(entry.items) &&
+                ids.has(entry.orderNumber)
+            )
+            .map(stripOrderPii);
+          if (ownOrders.length > 0 && loadRawCustomerOrders().length === 0) {
+            saveCustomerOrders(ownOrders);
+          }
+        }
+      }
+      window.localStorage.removeItem(LEGACY_ADMIN_ORDERS_KEY);
+    }
+
+    const legacyPrevRaw = window.localStorage.getItem('annapurna_previous_orders_v1');
+    if (legacyPrevRaw) {
+      const parsedPrev = JSON.parse(legacyPrevRaw);
+      if (Array.isArray(parsedPrev)) {
+        const hasPii = parsedPrev.some(
+          (entry) =>
+            entry &&
+            typeof entry === 'object' &&
+            Boolean(entry.customerName || entry.phone || entry.address || entry.notes)
+        );
+        if (hasPii) {
+          const cleaned = parsedPrev
+            .filter(
+              (entry) =>
+                Boolean(entry) &&
+                typeof entry.orderNumber === 'string' &&
+                Array.isArray(entry.items)
+            )
+            .map((entry) => ({
+              ...entry,
+              customerName: '',
+              phone: '',
+              address: '',
+              notes: '',
+            }));
+          window.localStorage.setItem('annapurna_previous_orders_v1', JSON.stringify(cleaned.slice(0, 3)));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function appendCustomerOrder(order: StoredOrder): StoredOrder[] {
+  const current = loadRawCustomerOrders();
+  const cleanOrder = stripOrderPii(order);
   const next: StoredOrder[] = [
-    { ...order, status: order.status ?? 'Pending' },
-    ...current,
-  ].slice(0, 100);
-  saveAdminOrders(next);
+    cleanOrder,
+    ...current.filter((o) => o.orderNumber !== cleanOrder.orderNumber),
+  ].slice(0, 30);
+  saveCustomerOrders(next);
   return next;
 }
 
-export function upsertAdminOrdersCache(incoming: StoredOrder[]): StoredOrder[] {
-  const current = loadAdminOrders();
+export function upsertCustomerOrdersCache(incoming: StoredOrder[]): StoredOrder[] {
+  const current = loadRawCustomerOrders();
   const currentByNum = new Map<string, StoredOrder>(current.map((o) => [o.orderNumber, o]));
   const byNum = new Map<string, StoredOrder>();
-  for (const order of incoming) {
+  for (const rawOrder of incoming) {
+    const order = stripOrderPii(rawOrder);
     const prev = currentByNum.get(order.orderNumber);
     const completedAt =
       order.status === 'Closed'
@@ -392,11 +488,11 @@ export function upsertAdminOrdersCache(incoming: StoredOrder[]): StoredOrder[] {
       byNum.set(order.orderNumber, order);
     }
   }
-  const merged = Array.from(byNum.values()).slice(0, 100);
+  const merged = Array.from(byNum.values()).slice(0, 30);
   if (JSON.stringify(merged) === JSON.stringify(current)) {
     return current;
   }
-  saveAdminOrders(merged);
+  saveCustomerOrders(merged);
   return merged;
 }
 
@@ -425,7 +521,28 @@ export function getCustomerOrderIds(): string[] {
   }
 }
 
-export function recordCustomerOrderId(orderNumber: string): void {
+export function getCustomerOrderTokens(): CustomerOrderTokenEntry[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOMER_ORDER_TOKENS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (entry): entry is CustomerOrderTokenEntry =>
+          Boolean(entry) &&
+          typeof entry.orderNumber === 'string' &&
+          typeof entry.accessToken === 'string' &&
+          /^[a-f0-9]{48}$/i.test(entry.accessToken)
+      )
+      .slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+export function recordCustomerOrderAccess(orderNumber: string, accessToken?: string): void {
   if (typeof window === 'undefined') return;
   try {
     const raw = window.localStorage.getItem(CUSTOMER_ORDER_IDS_KEY);
@@ -433,8 +550,18 @@ export function recordCustomerOrderId(orderNumber: string): void {
     const existing = Array.isArray(parsed)
       ? parsed.filter((id): id is string => typeof id === 'string')
       : [];
-    const next = [orderNumber, ...existing.filter((id) => id !== orderNumber)].slice(0, 30);
-    window.localStorage.setItem(CUSTOMER_ORDER_IDS_KEY, JSON.stringify(next));
+    const nextIds = [orderNumber, ...existing.filter((id) => id !== orderNumber)].slice(0, 30);
+    window.localStorage.setItem(CUSTOMER_ORDER_IDS_KEY, JSON.stringify(nextIds));
+
+    if (typeof accessToken === 'string' && /^[a-f0-9]{48}$/i.test(accessToken)) {
+      const existingTokens = getCustomerOrderTokens();
+      const nextTokens = [
+        { orderNumber, accessToken },
+        ...existingTokens.filter((t) => t.orderNumber !== orderNumber),
+      ].slice(0, 30);
+      window.localStorage.setItem(CUSTOMER_ORDER_TOKENS_KEY, JSON.stringify(nextTokens));
+    }
+
     window.dispatchEvent(new Event(ORDERS_UPDATED_EVENT));
   } catch {
     // Ignore storage errors
@@ -444,37 +571,28 @@ export function recordCustomerOrderId(orderNumber: string): void {
 export function loadCustomerOrderHistory(): StoredOrder[] {
   if (typeof window === 'undefined') return [];
   try {
-    const adminOrders = loadAdminOrders();
-    const rawIds = window.localStorage.getItem(CUSTOMER_ORDER_IDS_KEY);
-    const parsedIds = rawIds ? JSON.parse(rawIds) : [];
-    const customerIds = new Set<string>(
-      Array.isArray(parsedIds)
-        ? parsedIds.filter((id): id is string => typeof id === 'string')
-        : []
-    );
+    const customerIds = new Set<string>(getCustomerOrderIds());
+    if (customerIds.size === 0) return [];
 
-    // Include any legacy orders saved in previous orders list
+    const cachedOrders = loadRawCustomerOrders().filter((o) => customerIds.has(o.orderNumber));
+    const matchedNumbers = new Set(cachedOrders.map((o) => o.orderNumber));
+
     const rawPrev = window.localStorage.getItem('annapurna_previous_orders_v1');
     const parsedPrev = rawPrev ? JSON.parse(rawPrev) : [];
     const prevOrders: StoredOrder[] = Array.isArray(parsedPrev)
-      ? parsedPrev.filter(
-          (o): o is StoredOrder =>
-            Boolean(o) && typeof o.orderNumber === 'string' && Array.isArray(o.items)
-        )
+      ? parsedPrev
+          .filter(
+            (o): o is StoredOrder =>
+              Boolean(o) && typeof o.orderNumber === 'string' && Array.isArray(o.items)
+          )
+          .map(stripOrderPii)
       : [];
-    for (const prev of prevOrders) {
-      customerIds.add(prev.orderNumber);
-    }
 
-    if (customerIds.size === 0) return [];
-
-    const matchedAdmin = adminOrders.filter((o) => customerIds.has(o.orderNumber));
-    const matchedNumbers = new Set(matchedAdmin.map((o) => o.orderNumber));
     const fallbackPrev = prevOrders
       .filter((o) => !matchedNumbers.has(o.orderNumber))
       .map((o) => ({ ...o, status: o.status ?? ('Pending' as OrderStatus) }));
 
-    return [...matchedAdmin, ...fallbackPrev];
+    return [...cachedOrders, ...fallbackPrev];
   } catch {
     return [];
   }

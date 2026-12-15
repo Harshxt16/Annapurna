@@ -35,12 +35,17 @@ export function ServiceModeGate({ onSelectDineInTakeaway }: ServiceModeGateProps
               <p className="text-xs font-semibold text-[#5A483A]">
                 {RESTAURANT_INFO.location} · Pure Veg
               </p>
-              <h1
-                id="service-mode-heading"
-                className="font-display text-3xl sm:text-4xl text-[#1E1612] leading-tight text-balance"
-              >
-                {RESTAURANT_INFO.restaurant}
-              </h1>
+              <div>
+                <h1
+                  id="service-mode-heading"
+                  className="font-display text-3xl sm:text-4xl text-[#1E1612] leading-tight text-balance"
+                >
+                  अnnapurna Restaurant
+                </h1>
+                <p className="text-xs sm:text-sm font-semibold text-[#B3261E] mt-0.5">
+                  Ravi Chaap Corner
+                </p>
+              </div>
               <p className="text-sm text-[#5A483A] leading-relaxed max-w-md mx-auto">
                 How would you like to order today? Select Dine-In / Takeaway to open our e-menu, or choose Home Delivery to order on Zomato.
               </p>
